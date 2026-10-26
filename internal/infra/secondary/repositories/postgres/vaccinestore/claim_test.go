@@ -66,7 +66,7 @@ func TestFireDueCreatesOneNotificationEach(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fired < 2 || cancelled != 0 {
+	if fired != 2 || cancelled != 0 {
 		t.Fatalf("fired=%d cancelled=%d", fired, cancelled)
 	}
 	ns := f.notices(t)
@@ -210,5 +210,45 @@ func TestSupersededNeverFires(t *testing.T) {
 	}
 	if st, _ := f.status(t, latest.ID, domain.ReminderDueSoon); st != "cancelled" {
 		t.Fatalf("drifted status=%s", st)
+	}
+}
+
+// A dose being edited (row locked) is skipped, not waited on: FireDue returns
+// promptly with the reminder still pending and fires it once the lock is gone.
+func TestFireDueSkipsDoseLockedByEditor(t *testing.T) {
+	f := newFixture(t, "vaccine-doselock@example.test")
+	bg := context.Background()
+	v := f.create(t, f.dose("Antirrábica", "2026-01-10", domain.PeriodYearly, nil))
+	at := f.dueSoonAt("2027-01-10").Add(time.Hour)
+
+	tx, err := f.pool.Begin(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(bg) //nolint:errcheck
+	var one int
+	if err := tx.QueryRow(bg, `SELECT 1 FROM public.pet_vaccines WHERE id = $1::uuid FOR UPDATE`, v.ID).Scan(&one); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(bg, 3*time.Second)
+	defer cancel()
+	fired, _, err := f.store.FireDue(ctx, at, 50, true, stale)
+	if err != nil {
+		t.Fatalf("FireDue while dose locked: %v", err)
+	}
+	if fired != 0 {
+		t.Fatalf("fired=%d while dose locked", fired)
+	}
+	if st, _ := f.status(t, v.ID, domain.ReminderDueSoon); st != "pending" {
+		t.Fatalf("status=%s", st)
+	}
+	if err := tx.Rollback(bg); err != nil {
+		t.Fatal(err)
+	}
+	if fired, _, err = f.store.FireDue(bg, at, 50, true, stale); err != nil || fired < 1 {
+		t.Fatalf("fired=%d err=%v after unlock", fired, err)
+	}
+	if st, _ := f.status(t, v.ID, domain.ReminderDueSoon); st != "sent" {
+		t.Fatalf("status=%s", st)
 	}
 }

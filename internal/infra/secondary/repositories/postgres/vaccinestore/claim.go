@@ -31,7 +31,11 @@ type claimedReminder struct {
 	current bool
 }
 
-// claimDueSQL locks due pending reminders. The current flag double-checks in
+// claimDueSQL locks due pending reminders and their dose rows. Locking the dose
+// too (skipping any being edited or deleted) keeps the lock order the same as
+// Update/Delete, which hold the dose row before touching its reminders; without
+// it, InsertEvent's FK check on the dose would invert that order and deadlock.
+// A skipped reminder is simply picked up by the next cycle. The current flag double-checks in
 // SQL what recomputeSeries maintains: the dose is the latest of its series and
 // the fire date is next_due_on shifted by the reminder's offset (-7/0/+7 days)
 // in Santiago time.
@@ -49,7 +53,7 @@ JOIN public.pets p ON p.id = v.pet_id
 WHERE r.status = 'pending' AND r.fire_at <= $1
 ORDER BY r.fire_at, r.id
 LIMIT $2
-FOR UPDATE OF r SKIP LOCKED`
+FOR UPDATE OF r, v SKIP LOCKED`
 
 func noticeKind(k domain.ReminderKind) (domain.NotificationKind, bool) {
 	switch k {
@@ -105,7 +109,7 @@ func (s *Store) FireDue(ctx context.Context, now time.Time, limit int, emailEnab
 		nk, known := noticeKind(c.kind)
 		if !known || !c.current || c.fireAt.Before(now.Add(-staleAfter)) {
 			if _, err := tx.Exec(ctx, `UPDATE public.vaccine_reminders SET status = 'cancelled' WHERE id = $1::uuid`, c.id); err != nil {
-				return 0, 0, fmt.Errorf("cancel vaccine reminder: %w", err)
+				return 0, 0, fmt.Errorf("cancel vaccine reminder %s: %w", c.id, err)
 			}
 			cancelled++
 			continue
@@ -122,10 +126,10 @@ func (s *Store) FireDue(ctx context.Context, now time.Time, limit int, emailEnab
 			},
 		}
 		if err := notifystore.InsertEvent(ctx, tx, draft, "", "", now); err != nil {
-			return 0, 0, fmt.Errorf("notify vaccine reminder: %w", err)
+			return 0, 0, fmt.Errorf("notify vaccine reminder %s: %w", c.id, err)
 		}
 		if _, err := tx.Exec(ctx, `UPDATE public.vaccine_reminders SET status = 'sent', sent_at = $2 WHERE id = $1::uuid`, c.id, now); err != nil {
-			return 0, 0, fmt.Errorf("mark vaccine reminder sent: %w", err)
+			return 0, 0, fmt.Errorf("mark vaccine reminder %s sent: %w", c.id, err)
 		}
 		fired++
 	}
