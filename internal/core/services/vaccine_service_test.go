@@ -309,6 +309,23 @@ func TestCertificateDetectedAndNamed(t *testing.T) {
 	}
 }
 
+func TestCertificateImageIsStrippedOfMetadata(t *testing.T) {
+	svc, store, petID := newTestVaccineService(t)
+	ctx := context.Background()
+	v := mustCreate(t, svc, petID, yearly("Rabia", "2026-03-31"))
+	raw := jpegWithComment("GPS-33.4489,-70.6693")
+	if err := svc.PutCertificate(ctx, ownerA, petID, v.ID, raw, "cert.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	f := store.files[v.ID+"/certificate"]
+	if f.ContentType != "image/jpeg" || bytes.Contains(f.Data, []byte("GPS-33.4489")) {
+		t.Fatalf("stored certificate keeps metadata: type=%q", f.ContentType)
+	}
+	if _, err := jpeg.Decode(bytes.NewReader(f.Data)); err != nil {
+		t.Fatalf("stored certificate must decode: %v", err)
+	}
+}
+
 func TestFilesGetAndDelete(t *testing.T) {
 	svc, _, petID := newTestVaccineService(t)
 	ctx := context.Background()

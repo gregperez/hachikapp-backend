@@ -122,7 +122,7 @@ func (s *VaccineService) PutCertificate(ctx context.Context, ownerID, petID, id 
 	if err := s.dose(ctx, ownerID, petID, id); err != nil {
 		return err
 	}
-	contentType, err := domain.DetectCertificate(data)
+	contentType, data, err := domain.SanitizeCertificate(data)
 	if err != nil {
 		return err
 	}

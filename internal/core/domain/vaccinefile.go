@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"image"
-	_ "image/jpeg" // register decoders for image.DecodeConfig
-	_ "image/png"
+	"image/jpeg"
+	"image/png"
 	"path"
 	"strings"
 	"time"
@@ -16,7 +16,15 @@ const (
 	MaxVaccineCertificateBytes = 5 << 20
 	maxVaccineFilenameRunes    = 120
 	maxFilenameExtRunes        = 16
+	// MaxVaccineCertificatePixels caps an image certificate's decoded size
+	// (decompression bomb guard): 40 MP is above any phone camera's output and
+	// keeps the worst-case RGBA bitmap around 160 MiB.
+	MaxVaccineCertificatePixels = 40_000_000
 )
+
+// certificateJPEGQualities are tried in order until the re-encoded JPEG fits
+// in MaxVaccineCertificateBytes.
+var certificateJPEGQualities = []int{90, 80, 70, 60}
 
 // ErrVaccineFileTooLarge is returned when a file exceeds its size limit (maps to HTTP 413).
 var ErrVaccineFileTooLarge = errors.New("vaccine file too large")
@@ -65,6 +73,65 @@ func DetectCertificate(data []byte) (string, error) {
 		return "image/png", nil
 	}
 	return "", ErrInvalidVaccineFile
+}
+
+// SanitizeCertificate validates a certificate and returns its content type
+// and the bytes to store. PDFs are returned unchanged. JPEG/PNG images are
+// decoded and re-encoded (same format) so no metadata survives: EXIF
+// (including GPS coordinates), text chunks and color profiles are dropped;
+// the JPEG EXIF orientation is applied to the pixels first. Images over
+// MaxVaccineCertificatePixels are rejected from the header, before decoding.
+// Errors follow DetectCertificate: ErrVaccineFileTooLarge, then
+// ErrInvalidVaccineFile.
+func SanitizeCertificate(data []byte) (string, []byte, error) {
+	contentType, err := DetectCertificate(data)
+	if err != nil {
+		return "", nil, err
+	}
+	if contentType == "application/pdf" {
+		return contentType, data, nil
+	}
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || config.Width <= 0 || config.Height <= 0 ||
+		int64(config.Width)*int64(config.Height) > MaxVaccineCertificatePixels {
+		return "", nil, ErrInvalidVaccineFile
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return "", nil, ErrInvalidVaccineFile
+	}
+	if contentType == "image/png" {
+		var out bytes.Buffer
+		if err := png.Encode(&out, img); err != nil {
+			return "", nil, ErrInvalidVaccineFile
+		}
+		if out.Len() > MaxVaccineCertificateBytes {
+			return "", nil, ErrVaccineFileTooLarge
+		}
+		return contentType, out.Bytes(), nil
+	}
+	img = applyOrientation(img, jpegOrientation(data))
+	out, err := encodeCertificateJPEG(img, MaxVaccineCertificateBytes)
+	if err != nil {
+		return "", nil, err
+	}
+	return contentType, out, nil
+}
+
+// encodeCertificateJPEG re-encodes img stepping the quality down until it
+// fits in limit bytes; ErrVaccineFileTooLarge when even the lowest does not.
+func encodeCertificateJPEG(img image.Image, limit int) ([]byte, error) {
+	var out bytes.Buffer
+	for _, quality := range certificateJPEGQualities {
+		out.Reset()
+		if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: quality}); err != nil {
+			return nil, ErrInvalidVaccineFile
+		}
+		if out.Len() <= limit {
+			return out.Bytes(), nil
+		}
+	}
+	return nil, ErrVaccineFileTooLarge
 }
 
 // SanitizeFilename keeps only a safe base name: no directories, control or
