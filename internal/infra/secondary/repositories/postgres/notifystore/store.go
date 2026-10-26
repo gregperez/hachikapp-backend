@@ -22,8 +22,8 @@ const (
 	maxLastErrorRunes         = 300
 	invalidTextRepresentation = "22P02"
 
-	notificationColumns = `n.id::text, n.user_id::text, n.pet_id::text, n.tag_id::text,
-COALESCE(n.scan_id::text, ''), COALESCE(n.message_id::text, ''), n.kind, n.payload, n.read_at, n.created_at`
+	notificationColumns = `n.id::text, n.user_id::text, n.pet_id::text, COALESCE(n.tag_id::text, ''),
+COALESCE(n.vaccine_id::text, ''), COALESCE(n.scan_id::text, ''), COALESCE(n.message_id::text, ''), n.kind, n.payload, n.read_at, n.created_at`
 )
 
 // Store persists notifications and their email deliveries.
@@ -233,7 +233,7 @@ func scanNotificationInto(row pgx.Row, n *domain.Notification) error {
 		kind    string
 		payload []byte
 	)
-	dest := []any{&n.ID, &n.UserID, &n.PetID, &n.TagID, &n.ScanID, &n.MessageID, &kind, &payload, &n.ReadAt, &n.CreatedAt}
+	dest := []any{&n.ID, &n.UserID, &n.PetID, &n.TagID, &n.VaccineID, &n.ScanID, &n.MessageID, &kind, &payload, &n.ReadAt, &n.CreatedAt}
 	if err := row.Scan(dest...); err != nil {
 		return err
 	}
@@ -255,7 +255,7 @@ func scanClaimed(row pgx.Row, d *domain.Delivery) (domain.Notification, error) {
 		kind    string
 		payload []byte
 	)
-	if err := row.Scan(&d.ID, &d.NotificationID, &d.Attempts, &n.ID, &n.UserID, &n.PetID, &n.TagID, &n.ScanID,
+	if err := row.Scan(&d.ID, &d.NotificationID, &d.Attempts, &n.ID, &n.UserID, &n.PetID, &n.TagID, &n.VaccineID, &n.ScanID,
 		&n.MessageID, &kind, &payload, &n.ReadAt, &n.CreatedAt, &d.ToEmail, &d.OwnerName); err != nil {
 		return n, err
 	}

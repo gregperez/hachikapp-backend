@@ -598,3 +598,92 @@ func TestMarkAllRead(t *testing.T) {
 		t.Fatalf("b unread=%d", c)
 	}
 }
+
+func (f fixture) newVaccine(t *testing.T) string {
+	t.Helper()
+	var id string
+	if err := f.pool.QueryRow(context.Background(), `INSERT INTO public.pet_vaccines (pet_id, owner_id, name, series_key, applied_on, period_kind, next_due_on)
+VALUES ($1::uuid, $2::uuid, 'Antirrábica', 'antirrabica', '2026-03-15', 'yearly', '2027-03-15') RETURNING id::text`, f.petID, f.userID).Scan(&id); err != nil {
+		t.Fatalf("insert vaccine: %v", err)
+	}
+	return id
+}
+
+func (f fixture) vaccineDraft(kind domain.NotificationKind, vaccineID string) domain.NotificationDraft {
+	return domain.NotificationDraft{
+		UserID: f.userID, PetID: f.petID, VaccineID: vaccineID, Kind: kind, Email: true,
+		Payload: domain.NotificationPayload{PetName: "Luna", VaccineName: "Antirrábica", DueOn: "2027-03-15", AppliedOn: "2026-03-15", Place: "Clínica Sur"},
+	}
+}
+
+func TestInsertEventVaccineNoGrouping(t *testing.T) {
+	f := newFixture(t, "vaccine-nogroup@example.com")
+	now := time.Now().UTC().Truncate(time.Second)
+	scanID := f.newScan(t)
+	f.insert(t, f.draft(domain.NotificationTagScanned, true), scanID, "", now)
+	vaccineID := f.newVaccine(t)
+	f.insert(t, f.vaccineDraft(domain.NotificationVaccineDueSoon, vaccineID), scanID, "", now)
+
+	var nextAttempt time.Time
+	if err := f.pool.QueryRow(context.Background(), `SELECT d.next_attempt_at FROM public.notification_deliveries d
+JOIN public.notifications n ON n.id = d.notification_id WHERE n.user_id = $1::uuid AND n.kind = 'vaccine_due_soon'`, f.userID).Scan(&nextAttempt); err != nil {
+		t.Fatalf("vaccine delivery: %v", err)
+	}
+	if !nextAttempt.Equal(now) {
+		t.Fatalf("next_attempt_at = %v, want %v", nextAttempt, now)
+	}
+	if got := f.deliveryCount(t); got != 2 {
+		t.Fatalf("deliveries = %d, want 2", got)
+	}
+}
+
+func TestVaccineNotificationRequiresVaccineID(t *testing.T) {
+	f := newFixture(t, "vaccine-required@example.com")
+	ctx := context.Background()
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := notifystore.InsertEvent(ctx, tx, f.vaccineDraft(domain.NotificationVaccineDue, ""), "", "", time.Now().UTC()); err == nil {
+		t.Fatal("expected CHECK violation without vaccine_id")
+	}
+}
+
+func TestListIncludesVaccineID(t *testing.T) {
+	f := newFixture(t, "vaccine-list@example.com")
+	now := time.Now().UTC().Truncate(time.Second)
+	vaccineID := f.newVaccine(t)
+	f.insert(t, f.vaccineDraft(domain.NotificationVaccineOverdue, vaccineID), "", "", now)
+	f.insert(t, f.draft(domain.NotificationTagScanned, false), f.newScan(t), "", now.Add(-time.Minute))
+
+	items := f.notifications(t)
+	if len(items) != 2 {
+		t.Fatalf("items = %d", len(items))
+	}
+	v, s := items[0], items[1]
+	if v.Kind != domain.NotificationVaccineOverdue || v.VaccineID != vaccineID || v.TagID != "" {
+		t.Fatalf("vaccine item = %+v", v)
+	}
+	if v.Payload.VaccineName != "Antirrábica" || v.Payload.DueOn != "2027-03-15" || v.Payload.Place != "Clínica Sur" || !v.Payload.ScannedAt.IsZero() {
+		t.Fatalf("payload = %+v", v.Payload)
+	}
+	if s.TagID != f.tagID || s.VaccineID != "" {
+		t.Fatalf("tag item = %+v", s)
+	}
+
+	// Delivery claim must also scan a NULL tag_id.
+	got, err := f.store.ClaimDue(context.Background(), now.Add(time.Second), 1000, time.Minute)
+	if err != nil {
+		t.Fatalf("ClaimDue: %v", err)
+	}
+	var found bool
+	for _, d := range got {
+		if d.Notification.Kind == domain.NotificationVaccineOverdue && d.Notification.VaccineID == vaccineID && d.Notification.TagID == "" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("vaccine delivery not claimed among %d", len(got))
+	}
+}

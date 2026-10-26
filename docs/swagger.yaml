@@ -11,7 +11,11 @@ definitions:
     - ROLES
   github_com_gregperez_hachikapp-backend_internal_core_domain.NotificationPayload:
     properties:
+      appliedOn:
+        type: string
       device:
+        type: string
+      dueOn:
         type: string
       location:
         $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_core_domain.ScanLocation'
@@ -21,9 +25,17 @@ definitions:
         type: string
       phoneRevealed:
         type: boolean
+      place:
+        type: string
       scannedAt:
         type: string
       tagCode:
+        type: string
+      vaccineName:
+        description: Vaccine reminders. Dates are "YYYY-MM-DD" strings to avoid timezone
+          drift.
+        type: string
+      vetName:
         type: string
     type: object
   github_com_gregperez_hachikapp-backend_internal_core_domain.ScanLocation:
@@ -461,6 +473,9 @@ definitions:
         - location_shared
         - finder_message
         - phone_revealed
+        - vaccine_due_soon
+        - vaccine_due
+        - vaccine_overdue
         example: tag_scanned
         type: string
       payload:
@@ -473,6 +488,8 @@ definitions:
       scanId:
         type: string
       tagId:
+        type: string
+      vaccineId:
         type: string
     type: object
   github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_notifications.NotificationsPageResponse:

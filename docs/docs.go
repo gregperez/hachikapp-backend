@@ -4143,7 +4143,13 @@ const docTemplate = `{
         "github_com_gregperez_hachikapp-backend_internal_core_domain.NotificationPayload": {
             "type": "object",
             "properties": {
+                "appliedOn": {
+                    "type": "string"
+                },
                 "device": {
+                    "type": "string"
+                },
+                "dueOn": {
                     "type": "string"
                 },
                 "location": {
@@ -4158,10 +4164,20 @@ const docTemplate = `{
                 "phoneRevealed": {
                     "type": "boolean"
                 },
+                "place": {
+                    "type": "string"
+                },
                 "scannedAt": {
                     "type": "string"
                 },
                 "tagCode": {
+                    "type": "string"
+                },
+                "vaccineName": {
+                    "description": "Vaccine reminders. Dates are \"YYYY-MM-DD\" strings to avoid timezone drift.",
+                    "type": "string"
+                },
+                "vetName": {
                     "type": "string"
                 }
             }
@@ -4782,7 +4798,10 @@ const docTemplate = `{
                         "tag_scanned",
                         "location_shared",
                         "finder_message",
-                        "phone_revealed"
+                        "phone_revealed",
+                        "vaccine_due_soon",
+                        "vaccine_due",
+                        "vaccine_overdue"
                     ],
                     "example": "tag_scanned"
                 },
@@ -4800,6 +4819,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "tagId": {
+                    "type": "string"
+                },
+                "vaccineId": {
                     "type": "string"
                 }
             }

@@ -195,3 +195,73 @@ func TestRenderNeutralLocationAndClosingOnlyForScan(t *testing.T) {
 		}
 	}
 }
+
+func vaccineDelivery(kind domain.NotificationKind) domain.Delivery {
+	return domain.Delivery{
+		ID:        "d2",
+		ToEmail:   "ana@example.com",
+		OwnerName: "Ana María Pérez",
+		Notification: domain.Notification{
+			ID:    "n2",
+			PetID: "pet-9",
+			Kind:  kind,
+			Payload: domain.NotificationPayload{
+				PetName:     "Luna",
+				VaccineName: "Antirrábica",
+				DueOn:       "2027-03-15",
+				AppliedOn:   "2026-03-15",
+				Place:       "Clínica Sur",
+				VetName:     "Dra. Rojas",
+			},
+		},
+	}
+}
+
+func TestRenderVaccineEmails(t *testing.T) {
+	cases := []struct {
+		kind    domain.NotificationKind
+		subject string
+		main    string
+	}{
+		{domain.NotificationVaccineDueSoon, "Luna: en 7 días le toca la vacuna Antirrábica", "En 7 días, el 15 de marzo de 2027, le toca la vacuna Antirrábica a Luna."},
+		{domain.NotificationVaccineDue, "Luna: hoy le toca la vacuna Antirrábica", "Hoy, 15 de marzo de 2027, le toca la vacuna Antirrábica a Luna."},
+		{domain.NotificationVaccineOverdue, "Luna: la vacuna Antirrábica está pendiente", "La vacuna Antirrábica de Luna estaba programada para el 15 de marzo de 2027 y aún no registras la nueva dosis."},
+	}
+	for _, tc := range cases {
+		m := RenderNotificationEmail(vaccineDelivery(tc.kind), "https://app.hachikapp.cl", santiago(t))
+		if m.Subject != tc.subject {
+			t.Fatalf("%s subject = %q", tc.kind, m.Subject)
+		}
+		for name, body := range map[string]string{"text": m.Text, "html": m.HTML} {
+			for _, want := range []string{
+				"Hola Ana:", tc.main, "Última dosis: 15 de marzo de 2026 en Clínica Sur con Dra. Rojas",
+				"Recuerda agendar la hora con su veterinario.", "Ver vacunas", "https://app.hachikapp.cl/dashboard/pets/pet-9#vacunas",
+			} {
+				if !strings.Contains(strings.ReplaceAll(body, "&#43;", "+"), want) {
+					t.Errorf("%s %s missing %q in:\n%s", tc.kind, name, want, body)
+				}
+			}
+			for _, bad := range []string{"Si fuiste tú", "escane", "0001"} {
+				if strings.Contains(body, bad) {
+					t.Errorf("%s %s should not contain %q", tc.kind, name, bad)
+				}
+			}
+		}
+	}
+}
+
+func TestRenderVaccineEmailOptionalAndEscaped(t *testing.T) {
+	d := vaccineDelivery(domain.NotificationVaccineDue)
+	d.Notification.Payload.Place = ""
+	d.Notification.Payload.VetName = ""
+	m := RenderNotificationEmail(d, "https://app.hachikapp.cl", nil)
+	if !strings.Contains(m.Text, "Última dosis: 15 de marzo de 2026\n") {
+		t.Fatalf("text = %q", m.Text)
+	}
+	d.Notification.Payload.VaccineName = "<script>alert(1)</script>"
+	d.Notification.Payload.Place = "<b>x</b>"
+	m = RenderNotificationEmail(d, "https://app.hachikapp.cl", nil)
+	if strings.Contains(m.HTML, "<script>") || strings.Contains(m.HTML, "<b>x</b>") {
+		t.Fatalf("html not escaped: %s", m.HTML)
+	}
+}

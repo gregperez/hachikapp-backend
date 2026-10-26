@@ -62,8 +62,14 @@ func deviceLabel(code string) string {
 	return ""
 }
 
-func emailSubject(kind domain.NotificationKind, pet string) string {
+func emailSubject(kind domain.NotificationKind, pet, vaccine string) string {
 	switch kind {
+	case domain.NotificationVaccineDueSoon:
+		return pet + ": en 7 días le toca la vacuna " + vaccine
+	case domain.NotificationVaccineDue:
+		return pet + ": hoy le toca la vacuna " + vaccine
+	case domain.NotificationVaccineOverdue:
+		return pet + ": la vacuna " + vaccine + " está pendiente"
 	case domain.NotificationFinderMessage:
 		return pet + ": te dejaron un mensaje"
 	case domain.NotificationLocationShared:
@@ -82,6 +88,9 @@ func RenderNotificationEmail(d domain.Delivery, baseURL string, loc *time.Locati
 		loc = time.UTC
 	}
 	p := d.Notification.Payload
+	if d.Notification.Kind.IsVaccine() {
+		return renderVaccineEmail(d, baseURL)
+	}
 	greeting := "Hola:"
 	if first := domain.FirstName(d.OwnerName); first != "" {
 		greeting = "Hola " + first + ":"
@@ -119,7 +128,7 @@ func RenderNotificationEmail(d domain.Delivery, baseURL string, loc *time.Locati
 	text := renderText(v)
 	return domain.Email{
 		To:      d.ToEmail,
-		Subject: emailSubject(d.Notification.Kind, p.PetName),
+		Subject: emailSubject(d.Notification.Kind, p.PetName, p.VaccineName),
 		Text:    text,
 		HTML:    renderHTML(emailTemplate, v, text),
 	}
@@ -180,4 +189,85 @@ func lowerFirst(s string) string {
 	}
 	r := []rune(s)
 	return strings.ToLower(string(r[0])) + string(r[1:])
+}
+
+var spanishMonths = [...]string{"enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
+	"agosto", "septiembre", "octubre", "noviembre", "diciembre"}
+
+// longDateES turns "YYYY-MM-DD" into "15 de marzo de 2027". Unparseable input
+// is returned unchanged.
+func longDateES(iso string) string {
+	t, err := time.Parse("2006-01-02", iso)
+	if err != nil {
+		return iso
+	}
+	return fmt.Sprintf("%d de %s de %d", t.Day(), spanishMonths[t.Month()-1], t.Year())
+}
+
+type vaccineEmailView struct {
+	Greeting    string
+	Main        string
+	LastDose    string
+	Tip         string
+	PetURL      string
+	ButtonLabel string
+}
+
+var vaccineEmailTemplate = template.Must(template.New("vaccine-email").Parse(`<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;padding:24px 12px;background:#faf5e9;color:#2f3933;font-family:Helvetica,Arial,sans-serif;font-size:16px;line-height:1.5;">
+<div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:12px;padding:24px;">
+<p style="margin:0 0 12px;">{{.Greeting}}</p>
+<p style="margin:0 0 12px;">{{.Main}}</p>
+<p style="margin:0 0 12px;color:#624536;">{{.LastDose}}</p>
+<p style="margin:0 0 12px;">{{.Tip}}</p>
+<p style="margin:16px 0;"><a href="{{.PetURL}}" style="display:inline-block;background:#385d50;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:8px;">{{.ButtonLabel}}</a></p>
+</div></body></html>
+`))
+
+func renderVaccineEmail(d domain.Delivery, baseURL string) domain.Email {
+	p := d.Notification.Payload
+	greeting := "Hola:"
+	if first := domain.FirstName(d.OwnerName); first != "" {
+		greeting = "Hola " + first + ":"
+	}
+	due := longDateES(p.DueOn)
+	var main string
+	switch d.Notification.Kind {
+	case domain.NotificationVaccineDueSoon:
+		main = fmt.Sprintf("En 7 días, el %s, le toca la vacuna %s a %s.", due, p.VaccineName, p.PetName)
+	case domain.NotificationVaccineDue:
+		main = fmt.Sprintf("Hoy, %s, le toca la vacuna %s a %s.", due, p.VaccineName, p.PetName)
+	default:
+		main = fmt.Sprintf("La vacuna %s de %s estaba programada para el %s y aún no registras la nueva dosis.", p.VaccineName, p.PetName, due)
+	}
+	last := "Última dosis: " + longDateES(p.AppliedOn)
+	if p.Place != "" {
+		last += " en " + p.Place
+	}
+	if p.VetName != "" {
+		last += " con " + p.VetName
+	}
+	v := vaccineEmailView{
+		Greeting:    greeting,
+		Main:        main,
+		LastDose:    last,
+		Tip:         "Recuerda agendar la hora con su veterinario.",
+		PetURL:      baseURL + "/dashboard/pets/" + d.Notification.PetID + "#vacunas",
+		ButtonLabel: "Ver vacunas",
+	}
+	text := v.Greeting + "\n\n" + v.Main + "\n\n" + v.LastDose + "\n\n" + v.Tip + "\n\n" + v.ButtonLabel + ": " + v.PetURL + "\n"
+	var buf bytes.Buffer
+	html := ""
+	if err := vaccineEmailTemplate.Execute(&buf, v); err != nil || buf.Len() == 0 {
+		html = `<pre style="font-family:inherit;white-space:pre-wrap">` + template.HTMLEscapeString(text) + `</pre>`
+	} else {
+		html = buf.String()
+	}
+	return domain.Email{
+		To:      d.ToEmail,
+		Subject: emailSubject(d.Notification.Kind, p.PetName, p.VaccineName),
+		Text:    text,
+		HTML:    html,
+	}
 }

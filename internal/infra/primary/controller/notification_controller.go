@@ -172,6 +172,7 @@ func toNotificationResponse(n domain.Notification) notifout.NotificationResponse
 		Kind:      string(n.Kind),
 		PetID:     n.PetID,
 		TagID:     n.TagID,
+		VaccineID: n.VaccineID,
 		ScanID:    n.ScanID,
 		Payload:   n.Payload,
 		ReadAt:    formatOptionalTime(n.ReadAt),

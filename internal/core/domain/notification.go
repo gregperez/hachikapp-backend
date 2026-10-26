@@ -14,6 +14,10 @@ const (
 	NotificationLocationShared NotificationKind = "location_shared"
 	NotificationFinderMessage  NotificationKind = "finder_message"
 	NotificationPhoneRevealed  NotificationKind = "phone_revealed"
+
+	NotificationVaccineDueSoon NotificationKind = "vaccine_due_soon"
+	NotificationVaccineDue     NotificationKind = "vaccine_due"
+	NotificationVaccineOverdue NotificationKind = "vaccine_overdue"
 )
 
 const (
@@ -46,15 +50,30 @@ type TagMessageSummary struct {
 	FinderPhone string `json:"finderPhone"`
 }
 
+// IsVaccine reports whether the kind is a vaccine reminder.
+func (k NotificationKind) IsVaccine() bool {
+	switch k {
+	case NotificationVaccineDueSoon, NotificationVaccineDue, NotificationVaccineOverdue:
+		return true
+	}
+	return false
+}
+
 // NotificationPayload is the denormalized content of a notification.
 type NotificationPayload struct {
 	PetName       string             `json:"petName"`
-	TagCode       string             `json:"tagCode"`
-	ScannedAt     time.Time          `json:"scannedAt"`
+	TagCode       string             `json:"tagCode,omitempty"`
+	ScannedAt     time.Time          `json:"scannedAt,omitzero"`
 	Device        string             `json:"device,omitempty"`
 	Location      *ScanLocation      `json:"location,omitempty"`
 	Message       *TagMessageSummary `json:"message,omitempty"`
 	PhoneRevealed bool               `json:"phoneRevealed,omitempty"`
+	// Vaccine reminders. Dates are "YYYY-MM-DD" strings to avoid timezone drift.
+	VaccineName string `json:"vaccineName,omitempty"`
+	DueOn       string `json:"dueOn,omitempty"`
+	AppliedOn   string `json:"appliedOn,omitempty"`
+	Place       string `json:"place,omitempty"`
+	VetName     string `json:"vetName,omitempty"`
 }
 
 // Notification is an in-app notice for a pet owner.
@@ -63,6 +82,7 @@ type Notification struct {
 	UserID    string
 	PetID     string
 	TagID     string
+	VaccineID string
 	ScanID    string
 	MessageID string
 	Kind      NotificationKind
@@ -73,11 +93,13 @@ type Notification struct {
 
 // NotificationDraft is what a producer asks the store to create.
 type NotificationDraft struct {
-	UserID  string
-	PetID   string
-	TagID   string
-	Kind    NotificationKind
-	Payload NotificationPayload
+	UserID string
+	PetID  string
+	TagID  string
+	// VaccineID is set instead of TagID for vaccine reminders.
+	VaccineID string
+	Kind      NotificationKind
+	Payload   NotificationPayload
 	// Email asks for an email delivery besides the in-app notice.
 	Email bool
 }

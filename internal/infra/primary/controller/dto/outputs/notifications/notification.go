@@ -5,9 +5,10 @@ import "github.com/gregperez/hachikapp-backend/internal/core/domain"
 // NotificationResponse is one in-app notification of the owner.
 type NotificationResponse struct {
 	ID        string                     `json:"id" example:"9c2f3a1e-5b7d-4c8e-9a10-2b3c4d5e6f70"`
-	Kind      string                     `json:"kind" enums:"tag_scanned,location_shared,finder_message,phone_revealed" example:"tag_scanned"`
+	Kind      string                     `json:"kind" enums:"tag_scanned,location_shared,finder_message,phone_revealed,vaccine_due_soon,vaccine_due,vaccine_overdue" example:"tag_scanned"`
 	PetID     string                     `json:"petId"`
-	TagID     string                     `json:"tagId"`
+	TagID     string                     `json:"tagId,omitempty"`
+	VaccineID string                     `json:"vaccineId,omitempty"`
 	ScanID    string                     `json:"scanId,omitempty"`
 	Payload   domain.NotificationPayload `json:"payload"`
 	ReadAt    string                     `json:"readAt,omitempty" example:"2026-10-25T10:00:00Z"`
