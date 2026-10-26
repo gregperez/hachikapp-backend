@@ -60,7 +60,7 @@ func adminTagEngine(uc *stubTagUC, granted ...string) *gin.Engine {
 		auth.granted[g] = true
 	}
 	engine := gin.New()
-	engine.Use(httpapi.LimitRequestBody(httpapi.DefaultMaxBodyBytes))
+	engine.Use(httpapi.LimitRequestBody(httpapi.DefaultMaxBodyBytes, nil))
 	NewTagAdminController(auth, uc, tagTestBaseURL, engine).RunController()
 	return engine
 }

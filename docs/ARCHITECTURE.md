@@ -109,6 +109,24 @@ por entidad: como `/v1/users/me/sessions`, el recurso pertenece al usuario y
   ficha solo conoce `photo_updated_at`, así que la foto puede migrar a S3/GCS
   cambiando el adaptador.
 
+## Vacunas
+
+`/v1/pets/{id}/vaccines` guarda las dosis aplicadas de una mascota. Como las
+fichas, el recurso pertenece al dueño: `VaccineService` valida que la mascota
+sea de la cuenta (ajena responde 404).
+
+- Una serie agrupa las dosis por `series_key` (nombre en minúsculas). Al
+  crear, editar o borrar se recalcula en la misma transacción qué dosis es la
+  última de su serie y su próxima fecha (`domain.ComputeNextDue`, o la fecha
+  manual). `status` se calcula al leer con la fecha de hoy en
+  `America/Santiago`.
+- La tabla de recordatorios (`vaccine_reminders`) tiene una fila por tipo
+  (`due_soon`, `due_today`, `overdue`) de la última dosis de cada serie; el
+  recálculo la mantiene al día y el proceso de avisos solo la consume.
+- Foto y certificado se guardan en PostgreSQL junto a la dosis. El certificado
+  (hasta 5 MiB) es la única ruta eximida del límite global de 1 MiB
+  (`httpapi.IsVaccineCertificateUpload`); su handler aplica `MaxBytesReader`.
+
 ## Placas y ficha pública
 
 Una placa (`pet_tags`, física o digital) enlaza a `PUBLIC_BASE_URL/t/<code>`.

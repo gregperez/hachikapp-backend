@@ -124,7 +124,7 @@ func tagEngine(uc *stubTagUC, scans *stubScanHistoryUC, authenticated bool) *gin
 		scans = &stubScanHistoryUC{}
 	}
 	engine := gin.New()
-	engine.Use(httpapi.LimitRequestBody(httpapi.DefaultMaxBodyBytes))
+	engine.Use(httpapi.LimitRequestBody(httpapi.DefaultMaxBodyBytes, nil))
 	NewTagController(auth, uc, scans, tagTestBaseURL, engine).RunController()
 	return engine
 }

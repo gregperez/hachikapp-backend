@@ -374,6 +374,40 @@ definitions:
     required:
     - name
     type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_vaccines.VaccineRequest:
+    description: Vaccine dose. Version is required on update. A nextDueOn sets a manual
+      due date.
+    properties:
+      appliedOn:
+        example: "2026-03-14"
+        type: string
+      name:
+        example: Antirrábica
+        type: string
+      nextDueOn:
+        example: "2027-03-14"
+        type: string
+      periodKind:
+        enum:
+        - single
+        - weeks
+        - months
+        - yearly
+        example: yearly
+        type: string
+      periodValue:
+        example: 3
+        type: integer
+      place:
+        example: Clínica Veterinaria Ñuñoa
+        type: string
+      version:
+        example: 1
+        type: integer
+      vetName:
+        example: Dra. Pérez
+        type: string
+    type: object
   github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_audits.AuditEventResponse:
     description: Sanitized administrative audit event. Never includes secrets or emails.
     properties:
@@ -976,6 +1010,55 @@ definitions:
       limit:
         type: integer
       nextCursor:
+        type: string
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_vaccines.VaccineResponse:
+    properties:
+      appliedOn:
+        example: "2026-03-14"
+        type: string
+      createdAt:
+        type: string
+      hasCertificate:
+        type: boolean
+      hasPhoto:
+        type: boolean
+      id:
+        type: string
+      name:
+        example: Antirrábica
+        type: string
+      nextDueManual:
+        type: boolean
+      nextDueOn:
+        example: "2027-03-14"
+        type: string
+      periodKind:
+        enum:
+        - single
+        - weeks
+        - months
+        - yearly
+        type: string
+      periodValue:
+        type: integer
+      petId:
+        type: string
+      place:
+        type: string
+      status:
+        enum:
+        - superseded
+        - single
+        - overdue
+        - due_soon
+        - up_to_date
+        type: string
+      updatedAt:
+        type: string
+      version:
+        type: integer
+      vetName:
         type: string
     type: object
   github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.FieldError:
@@ -2053,6 +2136,440 @@ paths:
       summary: Disable a tag of one of my pets
       tags:
       - Tags
+  /v1/pets/{id}/vaccines:
+    get:
+      description: Returns every dose (at most 200), most recent first, with its computed
+        status.
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_vaccines.VaccineResponse'
+                  type: array
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: List the vaccine doses of one of my pets
+      tags:
+      - Vaccines
+    post:
+      consumes:
+      - application/json
+      description: Adds a dose to one of my pets. A nextDueOn sets a manual due date;
+        otherwise it is computed from the period. At most 200 doses per pet.
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Vaccine dose
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_vaccines.VaccineRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_vaccines.VaccineResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Record a vaccine dose
+      tags:
+      - Vaccines
+  /v1/pets/{id}/vaccines/{vid}:
+    delete:
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Vaccine ID
+        in: path
+        name: vid
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Delete a vaccine dose
+      tags:
+      - Vaccines
+    put:
+      consumes:
+      - application/json
+      description: Replaces the dose. The version from the last read is required;
+        a stale version returns 409.
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Vaccine ID
+        in: path
+        name: vid
+        required: true
+        type: string
+      - description: Vaccine dose with version
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_vaccines.VaccineRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_vaccines.VaccineResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Update a vaccine dose
+      tags:
+      - Vaccines
+  /v1/pets/{id}/vaccines/{vid}/calendar.ics:
+    get:
+      description: All-day iCalendar event on the next due date with reminders 7 days
+        before and on the day at 09:00. 404 when the dose has no next date.
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Vaccine ID
+        in: path
+        name: vid
+        required: true
+        type: string
+      produces:
+      - text/calendar
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Download the next dose as a calendar event
+      tags:
+      - Vaccines
+  /v1/pets/{id}/vaccines/{vid}/certificate:
+    delete:
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Vaccine ID
+        in: path
+        name: vid
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Remove the certificate of a vaccine dose
+      tags:
+      - Vaccines
+    get:
+      description: Sent as an attachment with X-Content-Type-Options nosniff and Cache-Control
+        private, no-store.
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Vaccine ID
+        in: path
+        name: vid
+        required: true
+        type: string
+      produces:
+      - application/pdf
+      - image/jpeg
+      - image/png
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Download the certificate of a vaccine dose
+      tags:
+      - Vaccines
+    put:
+      consumes:
+      - application/pdf
+      - image/jpeg
+      - image/png
+      description: Raw file body (PDF, JPEG or PNG) up to 5 MiB; the type is detected
+        from the bytes. This is the only route that may exceed the global 1 MiB body
+        limit. The original name goes URL-encoded in the X-Filename header.
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Vaccine ID
+        in: path
+        name: vid
+        required: true
+        type: string
+      - description: URL-encoded file name
+        in: header
+        name: X-Filename
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Upload or replace the certificate of a vaccine dose
+      tags:
+      - Vaccines
+  /v1/pets/{id}/vaccines/{vid}/photo:
+    delete:
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Vaccine ID
+        in: path
+        name: vid
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Remove the photo of a vaccine dose
+      tags:
+      - Vaccines
+    get:
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Vaccine ID
+        in: path
+        name: vid
+        required: true
+        type: string
+      produces:
+      - image/jpeg
+      - image/png
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Download the photo of a vaccine dose
+      tags:
+      - Vaccines
+    put:
+      consumes:
+      - image/jpeg
+      - image/png
+      description: Raw image body (JPEG or PNG) up to 1 MiB; the type is detected
+        from the bytes and the image is re-encoded without metadata. The original
+        name goes URL-encoded in the X-Filename header.
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Vaccine ID
+        in: path
+        name: vid
+        required: true
+        type: string
+      - description: URL-encoded file name
+        in: header
+        name: X-Filename
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Upload or replace the photo of a vaccine dose
+      tags:
+      - Vaccines
   /v1/public/scans/{scanId}/contact:
     post:
       description: No login; requires the X-Scan-Token of the scan. Returns only the

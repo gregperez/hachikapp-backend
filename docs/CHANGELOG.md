@@ -4,6 +4,24 @@
 
 ### Added
 
+- Vaccine records ("Sección de vacunas"). Migration `000022`.
+  - Owner routes under `/v1/pets/{id}/vaccines`: `GET` (all doses, newest
+    first, with `status` and `nextDueOn`), `POST`, `PUT /{vid}` (needs
+    `version`; stale version is 409), `DELETE /{vid}`, `PUT/GET/DELETE
+    /{vid}/photo`, `PUT/GET/DELETE /{vid}/certificate` and `GET
+    /{vid}/calendar.ics` (all-day event with reminders 7 days before and on
+    the day at 09:00; 404 without a next date). Another account's pet is 404.
+    Dates are `YYYY-MM-DD`; at most 200 doses per pet (409).
+  - Uploads send the raw file as body and the URL-encoded name in the
+    `X-Filename` header; the type is detected from the bytes (not the
+    `Content-Type` header). Photos: JPEG/PNG up to 1 MiB, re-encoded without
+    metadata. Certificates: PDF/JPEG/PNG up to 5 MiB. Unsupported format is
+    422, too large is 413. Downloads are `Content-Disposition: attachment`,
+    `X-Content-Type-Options: nosniff` and `Cache-Control: private, no-store`.
+  - Body limit: only `PUT /v1/pets/{id}/vaccines/{vid}/certificate` may exceed
+    the global 1 MiB request limit (5 MiB, enforced by its handler); every
+    other route keeps 1 MiB. `httpapi.LimitRequestBody` now takes an optional
+    exemption function.
 - Pet records ("Ficha Mascota"): `GET/POST /v1/pets`, `GET/PUT/DELETE
   /v1/pets/{id}` and `GET/PUT/DELETE /v1/pets/{id}/photo` for the
   authenticated account. Records store identification, health conditions,

@@ -95,7 +95,7 @@ func petEngine(uc *stubPetUC, authenticated bool) *gin.Engine {
 		auth.user = domain.User{UserGeneric: authBaseDomain.NewUserGeneric("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "Ada", "ada@example.com", nil, true, false)}
 	}
 	engine := gin.New()
-	engine.Use(httpapi.LimitRequestBody(httpapi.DefaultMaxBodyBytes))
+	engine.Use(httpapi.LimitRequestBody(httpapi.DefaultMaxBodyBytes, nil))
 	NewPetController(auth, uc, engine, nil).RunController()
 	return engine
 }

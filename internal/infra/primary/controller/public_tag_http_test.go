@@ -221,7 +221,7 @@ func newPublicFixture(t *testing.T, pet domain.Pet, limiter ports.LoginLimiter) 
 		t.Fatal(err)
 	}
 	f.engine = gin.New()
-	f.engine.Use(httpapi.LimitRequestBody(httpapi.DefaultMaxBodyBytes))
+	f.engine.Use(httpapi.LimitRequestBody(httpapi.DefaultMaxBodyBytes, nil))
 	NewPublicTagController(uc, limiter, resolver, []byte(publicTestPepper), f.engine).RunController()
 	return f
 }

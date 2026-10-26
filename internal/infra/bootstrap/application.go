@@ -41,6 +41,7 @@ import (
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/refreshstore"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/settingsstore"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/tagstore"
+	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/vaccinestore"
 )
 
 // Options configures one isolated Application instance.
@@ -192,6 +193,11 @@ func (a *Application) wire(opts Options) error {
 	petStore := petstore.New(a.DB)
 	photoStore := petstore.NewPhotoStore(a.DB)
 	petUseCase := services.NewPetService(petStore, photoStore)
+	vaccineLoc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		return fmt.Errorf("load vaccine time zone: %w", err)
+	}
+	vaccineUseCase := services.NewVaccineService(vaccinestore.New(a.DB), petStore, vaccineLoc)
 	tagStore := tagstore.New(a.DB)
 	tagUseCase := services.NewTagService(tagStore, petStore, rand.Reader)
 	publicTagUseCase := services.NewPublicTagService(tagStore, tagStore, petStore, photoStore, []byte(opts.Config.Public.VisitorPepper), rand.Reader).
@@ -270,6 +276,7 @@ func (a *Application) wire(opts Options) error {
 				Audits:         auditUseCase,
 				Settings:       settingsUseCase,
 				Pets:           petUseCase,
+				Vaccines:       vaccineUseCase,
 				Tags:           tagUseCase,
 				PublicTags:     publicTagUseCase,
 				Notifications:  notificationUseCase,
@@ -407,6 +414,7 @@ type routeDeps struct {
 	Audits         core.AuditUseCase
 	Settings       core.SettingsUseCase
 	Pets           core.PetUseCase
+	Vaccines       core.VaccineUseCase
 	Tags           core.TagUseCase
 	PublicTags     core.PublicTagUseCase
 	Notifications  core.NotificationUseCase
@@ -441,6 +449,7 @@ func registerRoutes(r *gin.Engine, deps routeDeps) {
 	controller.NewUserController(deps.Authz, deps.Users, r, deps.Translate).RunController()
 	controller.NewRoleController(deps.Authz, deps.Roles, r, deps.Translate).RunController()
 	controller.NewPetController(deps.Authz, deps.Pets, r, deps.Translate).RunController()
+	controller.NewVaccineController(deps.Authz, deps.Vaccines, r).RunController()
 	controller.NewTagController(deps.Authz, deps.Tags, deps.PublicTags, deps.PublicBaseURL, r).RunController()
 	controller.NewNotificationController(deps.Authz, deps.Notifications, r).RunController()
 	controller.NewTagAdminController(deps.Authz, deps.Tags, deps.PublicBaseURL, r).RunController()
