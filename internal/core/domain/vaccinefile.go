@@ -21,7 +21,7 @@ const (
 // ErrVaccineFileTooLarge is returned when a file exceeds its size limit (maps to HTTP 413).
 var ErrVaccineFileTooLarge = errors.New("vaccine file too large")
 
-// ErrInvalidVaccineFile is returned for empty, oversized or unsupported vaccine files (maps to HTTP 422).
+// ErrInvalidVaccineFile is returned for empty or unsupported vaccine files (maps to HTTP 422).
 var ErrInvalidVaccineFile = errors.New("invalid vaccine file")
 
 type VaccineFileKind string
@@ -67,8 +67,8 @@ func DetectCertificate(data []byte) (string, error) {
 	return "", ErrInvalidVaccineFile
 }
 
-// SanitizeFilename keeps only a safe base name: no directories, control
-// characters or quotes. Names over 120 runes are shortened keeping the extension.
+// SanitizeFilename keeps only a safe base name: no directories, control or
+// Unicode format characters (bidi overrides, zero-width) or quotes. Names over 120 runes are shortened keeping the extension.
 func SanitizeFilename(name, fallback string) string {
 	name = strings.ReplaceAll(name, `\`, "/")
 	if i := strings.LastIndex(name, "/"); i >= 0 {

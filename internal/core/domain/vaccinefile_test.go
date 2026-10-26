@@ -81,3 +81,15 @@ func TestSanitizeFilenameTruncationTrimsTrailingSpaces(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestSanitizeFilenameStripsFormatCharacters(t *testing.T) {
+	for in, want := range map[string]string{
+		"invoice\u202Efdp.exe": "invoicefdp.exe",
+		"a\u200Bb.pdf":         "ab.pdf",
+	} {
+		got := SanitizeFilename(in, "fb")
+		if got != want || strings.ContainsAny(got, "\u202E\u200B") {
+			t.Errorf("%q: got %q want %q", in, got, want)
+		}
+	}
+}
