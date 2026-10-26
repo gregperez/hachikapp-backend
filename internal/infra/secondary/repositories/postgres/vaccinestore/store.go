@@ -171,9 +171,11 @@ RETURNING series_key`, id, petID).Scan(&seriesKey); err != nil {
 }
 
 // lockPet serializes every vaccine write of one pet and checks ownership.
+// FOR NO KEY UPDATE conflicts with itself but not with the KEY SHARE locks
+// taken by foreign-key inserts into other tables (tags, scans, ...).
 func lockPet(ctx context.Context, tx database.DBTX, ownerID, petID string) error {
 	var one int
-	return tx.QueryRow(ctx, `SELECT 1 FROM public.pets WHERE id = $1::uuid AND owner_id = $2::uuid FOR UPDATE`,
+	return tx.QueryRow(ctx, `SELECT 1 FROM public.pets WHERE id = $1::uuid AND owner_id = $2::uuid FOR NO KEY UPDATE`,
 		petID, ownerID).Scan(&one)
 }
 

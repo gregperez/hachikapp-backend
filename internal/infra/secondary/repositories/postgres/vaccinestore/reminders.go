@@ -16,8 +16,12 @@ var reminderKinds = [...]domain.ReminderKind{domain.ReminderDueSoon, domain.Remi
 // recomputeSeries leaves pending reminders only on the latest dose of the
 // series (applied_on DESC, created_at DESC, id DESC). The latest dose with a
 // next due date gets its three reminders upserted: pending when the fire time
-// is after now, cancelled otherwise. Sent reminders are never modified. The
-// caller must hold the pet lock.
+// is after now, cancelled otherwise. A pending reminder whose fire time does
+// not change stays pending even if it is already late, so an unrelated edit
+// never takes it from the dispatcher's grace window; a cancelled one is
+// re-derived so a dose that becomes latest again regains its future
+// reminders. Sent reminders are never modified. The caller must hold the pet
+// lock.
 func recomputeSeries(ctx context.Context, tx database.DBTX, petID, seriesKey string, loc *time.Location, now time.Time) error {
 	var (
 		latestID string
@@ -62,7 +66,8 @@ WHERE vaccine_id = $1::uuid AND status = 'pending'`, latestID); err != nil {
 	if _, err := tx.Exec(ctx, `INSERT INTO public.vaccine_reminders AS r (vaccine_id, kind, fire_at, status)
 VALUES ($1::uuid, $2, $3, $4), ($1::uuid, $5, $6, $7), ($1::uuid, $8, $9, $10)
 ON CONFLICT (vaccine_id, kind) DO UPDATE
-SET fire_at = EXCLUDED.fire_at, status = EXCLUDED.status
+SET fire_at = EXCLUDED.fire_at,
+    status = CASE WHEN r.status = 'pending' AND r.fire_at = EXCLUDED.fire_at THEN 'pending' ELSE EXCLUDED.status END
 WHERE r.status <> 'sent'`, args...); err != nil {
 		return fmt.Errorf("schedule reminders: %w", err)
 	}

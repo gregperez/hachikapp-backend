@@ -608,3 +608,54 @@ VALUES ($1::uuid, 'vaccine_due_soon', $2::uuid, $3::uuid)`, f.ownerID, f.petID, 
 		t.Fatalf("notifications after dose delete=%d err=%v", n, err)
 	}
 }
+
+// An unrelated edit must not cancel a reminder that is late but still pending
+// (the dispatcher may still deliver it within its grace window).
+func TestLatePendingReminderSurvivesEdit(t *testing.T) {
+	f := newFixture(t, "vaccine-late@example.test")
+	v := f.create(t, f.dose("Antirrábica", "2026-01-10", domain.PeriodYearly, nil))
+	dueSoon := domain.ReminderTimes(date("2027-01-10"), f.loc)[domain.ReminderDueSoon]
+	later := dueSoon.Add(time.Hour)
+
+	edit := v
+	edit.VetName = "Dr. Rojas"
+	if _, err := f.store.Update(context.Background(), edit, v.Version, f.loc, later); err != nil {
+		t.Fatal(err)
+	}
+	f.expectScheduled(t, v.ID, date("2027-01-10"), allPending)
+
+	// A due date change still re-derives: the moved due_soon is now in the past.
+	edit.Version = v.Version + 1
+	edit.AppliedOn = date("2026-01-12")
+	edit.NextDueOn = domain.ComputeNextDue(edit.AppliedOn, edit.PeriodKind, edit.PeriodValue)
+	if _, err := f.store.Update(context.Background(), edit, edit.Version, f.loc, later.Add(48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	f.expectScheduled(t, v.ID, date("2027-01-12"), map[domain.ReminderKind]string{
+		domain.ReminderDueSoon: "cancelled", domain.ReminderDueToday: "pending", domain.ReminderOverdue: "pending",
+	})
+}
+
+func TestEditToSingleCancelsReminders(t *testing.T) {
+	f := newFixture(t, "vaccine-to-single@example.test")
+	v := f.create(t, f.dose("Antirrábica", "2026-01-10", domain.PeriodYearly, nil))
+	f.expectScheduled(t, v.ID, date("2027-01-10"), allPending)
+	edit := v
+	edit.PeriodKind, edit.PeriodValue, edit.NextDueOn, edit.NextDueManual = domain.PeriodSingle, nil, nil, false
+	updated, err := f.store.Update(context.Background(), edit, v.Version, f.loc, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.PeriodKind != domain.PeriodSingle || updated.NextDueOn != nil {
+		t.Fatalf("updated=%+v", updated)
+	}
+	got := f.reminders(t, v.ID)
+	if len(got) != 3 {
+		t.Fatalf("reminders=%v", got)
+	}
+	for kind, r := range got {
+		if r.status != "cancelled" {
+			t.Fatalf("%s status=%s want cancelled", kind, r.status)
+		}
+	}
+}

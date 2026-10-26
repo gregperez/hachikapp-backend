@@ -1,5 +1,6 @@
 -- Vaccine notifications have no tag, so they must go before tag_id is NOT NULL again.
-DELETE FROM public.notifications WHERE kind LIKE 'vaccine_%' OR vaccine_id IS NOT NULL;
+DELETE FROM public.notifications
+WHERE kind IN ('vaccine_due_soon', 'vaccine_due', 'vaccine_overdue') OR vaccine_id IS NOT NULL;
 
 DROP INDEX IF EXISTS public.notifications_vaccine_idx;
 ALTER TABLE public.notifications DROP CONSTRAINT IF EXISTS notifications_target_chk;

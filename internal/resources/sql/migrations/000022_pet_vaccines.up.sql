@@ -91,8 +91,8 @@ ALTER TABLE public.notifications
     ));
 ALTER TABLE public.notifications
     ADD CONSTRAINT notifications_target_chk CHECK (
-        (kind LIKE 'vaccine_%' AND vaccine_id IS NOT NULL)
-        OR (kind NOT LIKE 'vaccine_%' AND tag_id IS NOT NULL)
+        (kind IN ('vaccine_due_soon', 'vaccine_due', 'vaccine_overdue') AND vaccine_id IS NOT NULL)
+        OR (kind NOT IN ('vaccine_due_soon', 'vaccine_due', 'vaccine_overdue') AND tag_id IS NOT NULL)
     );
 
 CREATE INDEX notifications_vaccine_idx ON public.notifications (vaccine_id) WHERE vaccine_id IS NOT NULL;
