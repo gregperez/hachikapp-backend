@@ -237,7 +237,7 @@ func TestRenderVaccineEmails(t *testing.T) {
 				"Hola Ana:", tc.main, "Última dosis: 15 de marzo de 2026 en Clínica Sur con Dra. Rojas",
 				"Recuerda agendar la hora con su veterinario.", "Ver vacunas", "https://app.hachikapp.cl/dashboard/pets/pet-9#vacunas",
 			} {
-				if !strings.Contains(strings.ReplaceAll(body, "&#43;", "+"), want) {
+				if !strings.Contains(body, want) {
 					t.Errorf("%s %s missing %q in:\n%s", tc.kind, name, want, body)
 				}
 			}
@@ -263,5 +263,14 @@ func TestRenderVaccineEmailOptionalAndEscaped(t *testing.T) {
 	m = RenderNotificationEmail(d, "https://app.hachikapp.cl", nil)
 	if strings.Contains(m.HTML, "<script>") || strings.Contains(m.HTML, "<b>x</b>") {
 		t.Fatalf("html not escaped: %s", m.HTML)
+	}
+}
+
+func TestRenderVaccineEmailOmitsLastDoseWithoutAppliedOn(t *testing.T) {
+	d := vaccineDelivery(domain.NotificationVaccineDue)
+	d.Notification.Payload.AppliedOn = ""
+	m := RenderNotificationEmail(d, "https://app.hachikapp.cl", nil)
+	if strings.Contains(m.Text, "Última dosis") || strings.Contains(m.HTML, "Última dosis") {
+		t.Fatalf("unexpected last dose line: %s", m.Text)
 	}
 }

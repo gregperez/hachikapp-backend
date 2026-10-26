@@ -1,8 +1,10 @@
 package domain
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -71,5 +73,29 @@ func TestValidateScanLocation(t *testing.T) {
 	}
 	if err := ValidateScanLocation(90, 180, 100000); err != nil {
 		t.Fatalf("bounds must be valid: %v", err)
+	}
+}
+
+func TestNotificationPayloadJSONOmitsTagFieldsForVaccine(t *testing.T) {
+	raw, err := json.Marshal(NotificationPayload{PetName: "Luna", VaccineName: "Antirrábica", DueOn: "2027-03-15", AppliedOn: "2026-03-15"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"scannedAt"`, `"tagCode"`} {
+		if strings.Contains(string(raw), key) {
+			t.Fatalf("vaccine payload has %s: %s", key, raw)
+		}
+	}
+	raw, err = json.Marshal(NotificationPayload{PetName: "Luna", TagCode: "ABC", ScannedAt: time.Date(2026, 10, 23, 15, 4, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"scannedAt":"2026-10-23T15:04:00Z"`, `"tagCode":"ABC"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("tag payload missing %s: %s", want, raw)
+		}
+	}
+	if strings.Contains(string(raw), "vaccineName") {
+		t.Fatalf("tag payload has vaccine fields: %s", raw)
 	}
 }

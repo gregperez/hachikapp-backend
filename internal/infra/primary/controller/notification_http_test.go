@@ -193,3 +193,26 @@ func TestReadAll(t *testing.T) {
 		t.Fatalf("calls=%v owner=%q", uc.calls, uc.owner)
 	}
 }
+
+func TestVaccineNotificationResponseHasVaccineIDAndNoTagID(t *testing.T) {
+	raw, err := json.Marshal(toNotificationResponse(domain.Notification{
+		ID: testNotifID, PetID: "pet-1", VaccineID: "vac-1", Kind: domain.NotificationVaccineDue,
+		Payload: domain.NotificationPayload{PetName: "Luna", VaccineName: "Antirrábica", DueOn: "2027-03-15", AppliedOn: "2026-03-15"},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["vaccineId"] != "vac-1" {
+		t.Fatalf("vaccineId = %v in %s", got["vaccineId"], raw)
+	}
+	if _, ok := got["tagId"]; ok {
+		t.Fatalf("tagId present: %s", raw)
+	}
+	if p := got["payload"].(map[string]any); p["scannedAt"] != nil || p["tagCode"] != nil {
+		t.Fatalf("payload carries tag fields: %s", raw)
+	}
+}
