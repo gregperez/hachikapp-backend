@@ -40,3 +40,14 @@ type VaccinePort interface {
 	// DeleteFile returns domain.ErrNotFound when the dose has no file of that kind.
 	DeleteFile(ctx context.Context, ownerID, petID, id string, kind domain.VaccineFileKind) error
 }
+
+// VaccineReminderPort turns due vaccine reminders into owner notifications.
+type VaccineReminderPort interface {
+	// FireDue claims up to limit pending reminders whose fire time is not after
+	// now, in one transaction. A reminder more than staleAfter late, or whose
+	// dose is no longer the latest of its series (or whose due date no longer
+	// matches), is cancelled without notice; every other one creates exactly
+	// one notification (with email when emailEnabled) and is marked sent. Any
+	// error rolls the whole batch back.
+	FireDue(ctx context.Context, now time.Time, limit int, emailEnabled bool, staleAfter time.Duration) (fired, cancelled int, err error)
+}

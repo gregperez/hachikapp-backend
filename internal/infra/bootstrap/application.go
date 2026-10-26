@@ -75,14 +75,15 @@ type Application struct {
 	Mailer       ports.Mailer
 	UserUseCase  core.UserUseCase
 
-	refreshStore   *refreshstore.Store
-	sessionPurger  *applifecycle.ExpiredSessionPurger
-	auditPurger    *applifecycle.AuditEventPurger
-	oidcPurger     *applifecycle.OIDCTransactionPurger
-	tagPurger      *applifecycle.TagRetentionPurger
-	dispatcher     *applifecycle.NotificationDispatcher
-	oidcService    *services.OIDCService
-	lifecycleNames []string
+	refreshStore     *refreshstore.Store
+	sessionPurger    *applifecycle.ExpiredSessionPurger
+	auditPurger      *applifecycle.AuditEventPurger
+	oidcPurger       *applifecycle.OIDCTransactionPurger
+	tagPurger        *applifecycle.TagRetentionPurger
+	vaccineReminders *applifecycle.VaccineReminderDispatcher
+	dispatcher       *applifecycle.NotificationDispatcher
+	oidcService      *services.OIDCService
+	lifecycleNames   []string
 }
 
 // NewApplication wires one isolated process. It does not start goroutines,
@@ -323,6 +324,17 @@ func (a *Application) wire(opts Options) error {
 			return fmt.Errorf("tag retention purger: %w", err)
 		}
 		a.tagPurger = tagPurger
+		// Panel notices are always created; EmailEnabled only controls the email.
+		reminders, err := applifecycle.NewVaccineReminderDispatcher(vaccinestore.New(a.DB), applifecycle.VaccineReminderDispatcherConfig{
+			Interval:     15 * time.Minute,
+			BatchSize:    50,
+			StaleAfter:   72 * time.Hour,
+			EmailEnabled: opts.Config.Notifications.Enabled,
+		}, a.Logger)
+		if err != nil {
+			return fmt.Errorf("vaccine reminder dispatcher: %w", err)
+		}
+		a.vaccineReminders = reminders
 	}
 	if dispatcherEnabled(opts) {
 		loc, err := time.LoadLocation("America/Santiago")
@@ -363,6 +375,10 @@ func (a *Application) registerLifecycles(opts Options) {
 	if a.tagPurger != nil {
 		a.App.Register(a.tagPurger)
 		a.lifecycleNames = append(a.lifecycleNames, "tag-retention-purger")
+	}
+	if a.vaccineReminders != nil {
+		a.App.Register(a.vaccineReminders)
+		a.lifecycleNames = append(a.lifecycleNames, "vaccine-reminder-dispatcher")
 	}
 	if a.dispatcher != nil {
 		a.App.Register(a.dispatcher)
