@@ -3,7 +3,9 @@ package domain
 import (
 	"bytes"
 	"errors"
-	"net/http"
+	"image"
+	_ "image/jpeg" // register decoders for image.DecodeConfig
+	_ "image/png"
 	"path"
 	"strings"
 	"time"
@@ -15,6 +17,9 @@ const (
 	maxVaccineFilenameRunes    = 120
 	maxFilenameExtRunes        = 16
 )
+
+// ErrVaccineFileTooLarge is returned when a file exceeds its size limit (maps to HTTP 413).
+var ErrVaccineFileTooLarge = errors.New("vaccine file too large")
 
 // ErrInvalidVaccineFile is returned for empty, oversized or unsupported vaccine files (maps to HTTP 422).
 var ErrInvalidVaccineFile = errors.New("invalid vaccine file")
@@ -35,18 +40,29 @@ type VaccineFile struct {
 	UpdatedAt   time.Time
 }
 
-// DetectCertificate sniffs the content type of a certificate: PDF, JPEG or PNG
-// up to MaxVaccineCertificateBytes.
+// DetectCertificate verifies a certificate: a PDF (starts with %PDF-) or a
+// JPEG/PNG whose header decodes, up to MaxVaccineCertificateBytes. Oversized
+// data yields ErrVaccineFileTooLarge; empty or unsupported data yields
+// ErrInvalidVaccineFile.
 func DetectCertificate(data []byte) (string, error) {
-	if len(data) == 0 || len(data) > MaxVaccineCertificateBytes {
+	if len(data) > MaxVaccineCertificateBytes {
+		return "", ErrVaccineFileTooLarge
+	}
+	if len(data) == 0 {
 		return "", ErrInvalidVaccineFile
 	}
 	if bytes.HasPrefix(data, []byte("%PDF-")) {
 		return "application/pdf", nil
 	}
-	switch ct := http.DetectContentType(data); ct {
-	case "image/jpeg", "image/png":
-		return ct, nil
+	_, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return "", ErrInvalidVaccineFile
+	}
+	switch format {
+	case "jpeg":
+		return "image/jpeg", nil
+	case "png":
+		return "image/png", nil
 	}
 	return "", ErrInvalidVaccineFile
 }
@@ -59,7 +75,7 @@ func SanitizeFilename(name, fallback string) string {
 		name = name[i+1:]
 	}
 	name = strings.Map(func(r rune) rune {
-		if r == '"' || unicode.IsControl(r) {
+		if r == '"' || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return -1
 		}
 		return r
@@ -77,5 +93,6 @@ func SanitizeFilename(name, fallback string) string {
 		ext = nil
 	}
 	stem := runes[:len(runes)-len(ext)]
-	return string(stem[:maxVaccineFilenameRunes-len(ext)]) + string(ext)
+	trimmed := strings.TrimRightFunc(string(stem[:maxVaccineFilenameRunes-len(ext)]), unicode.IsSpace)
+	return trimmed + string(ext)
 }

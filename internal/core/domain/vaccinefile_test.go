@@ -34,10 +34,15 @@ func TestDetectCertificate(t *testing.T) {
 			t.Fatalf("%s: got %q err %v", tc.name, got, err)
 		}
 	}
+	if _, err := DetectCertificate(append([]byte("%PDF-"), make([]byte, MaxVaccineCertificateBytes)...)); !errors.Is(err, ErrVaccineFileTooLarge) || errors.Is(err, ErrInvalidVaccineFile) {
+		t.Fatalf("large: err %v", err)
+	}
 	for name, data := range map[string][]byte{
-		"html":  []byte("<html><body>x</body></html>"),
-		"empty": nil,
-		"large": append([]byte("%PDF-"), make([]byte, MaxVaccineCertificateBytes)...),
+		"html":          []byte("<html><body>x</body></html>"),
+		"empty":         nil,
+		"jpeg magic":    append([]byte{0xFF, 0xD8, 0xFF}, []byte("garbage garbage garbage")...),
+		"png truncated": append([]byte("\x89PNG\r\n\x1a\n"), []byte("garbage")...),
+		"png short sig": []byte("\x89PNG"),
 	} {
 		if _, err := DetectCertificate(data); !errors.Is(err, ErrInvalidVaccineFile) {
 			t.Fatalf("%s: err %v", name, err)
@@ -66,5 +71,13 @@ func TestSanitizeFilename(t *testing.T) {
 		if got := SanitizeFilename(in, "fb"); got != want {
 			t.Errorf("%q: got %q want %q", in, got, want)
 		}
+	}
+}
+
+func TestSanitizeFilenameTruncationTrimsTrailingSpaces(t *testing.T) {
+	name := strings.Repeat("a", 115) + " " + strings.Repeat("b", 30) + ".pdf"
+	got := SanitizeFilename(name, "fb")
+	if strings.Contains(got, " .pdf") || len([]rune(got)) != 119 || !strings.HasSuffix(got, ".pdf") || len([]rune(got)) > 120 {
+		t.Fatalf("got %q", got)
 	}
 }

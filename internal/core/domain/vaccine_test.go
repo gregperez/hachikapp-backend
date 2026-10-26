@@ -204,3 +204,23 @@ func TestTodayIn(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+func TestValidateAcceptsSingleWithStrayNextDue(t *testing.T) {
+	in := VaccineInput{Name: "Rabia", AppliedOn: "2026-10-01", PeriodKind: PeriodSingle, NextDueOn: "2026-10-01"}
+	if err := ValidateVaccineInput(in, utcDate(2026, 10, 26)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVaccineStatusNonSingleWithoutNextDue(t *testing.T) {
+	if got := VaccineStatusOf(Vaccine{PeriodKind: PeriodYearly}, true, utcDate(2026, 10, 26)); got != StatusUpToDate {
+		t.Fatal(got)
+	}
+}
+
+func TestReminderTimesNilLocFallsBackToUTC(t *testing.T) {
+	got := ReminderTimes(utcDate(2026, 4, 8), nil)
+	if g := got[ReminderDueToday]; g.Location() != time.UTC || g.Hour() != 9 {
+		t.Fatal(g)
+	}
+}

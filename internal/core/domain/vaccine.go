@@ -117,6 +117,8 @@ func NormalizeVaccineInput(in VaccineInput) VaccineInput {
 
 // ValidateVaccineInput reports every invalid field. today is a calendar date in
 // America/Santiago (see TodayIn); an application date after it is "future".
+// Validation normalizes internally (a stray nextDueOn on a single dose is
+// accepted), so callers must also call NormalizeVaccineInput before persisting.
 func ValidateVaccineInput(in VaccineInput, today time.Time) error {
 	in = NormalizeVaccineInput(in)
 	var issues []PetFieldIssue
@@ -252,10 +254,10 @@ func VaccineStatusOf(v Vaccine, latestInSeries bool, today time.Time) VaccineSta
 	if !latestInSeries {
 		return StatusSuperseded
 	}
-	if v.PeriodKind == PeriodSingle || v.NextDueOn == nil {
-		if v.PeriodKind == PeriodSingle {
-			return StatusSingle
-		}
+	if v.PeriodKind == PeriodSingle {
+		return StatusSingle
+	}
+	if v.NextDueOn == nil {
 		return StatusUpToDate
 	}
 	day := dateOnly(today)
@@ -273,6 +275,9 @@ func VaccineStatusOf(v Vaccine, latestInSeries bool, today time.Time) VaccineSta
 // ReminderTimes returns the three reminder instants at 09:00 local time in loc
 // for the calendar date of nextDue (its instant is ignored).
 func ReminderTimes(nextDue time.Time, loc *time.Location) map[ReminderKind]time.Time {
+	if loc == nil {
+		loc = time.UTC
+	}
 	y, m, d := nextDue.Date()
 	at := func(offset int) time.Time {
 		return time.Date(y, m, d+offset, reminderHour, 0, 0, 0, loc)
