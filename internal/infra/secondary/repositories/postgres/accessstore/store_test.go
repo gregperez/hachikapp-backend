@@ -1,0 +1,437 @@
+package accessstore_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"testing"
+	"time"
+
+	"github.com/gregperez/hachikapp-backend/internal/core/domain"
+	"github.com/gregperez/hachikapp-backend/internal/infra/config/database"
+	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/accessstore"
+	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/petstore"
+	"github.com/gregperez/hachikapp-backend/internal/test/testdb"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+var now = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+// These tests expect a migrated DATABASE_TEST_URL and skip otherwise.
+func testPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	dsn, err := testdb.RequireURL()
+	if err != nil {
+		t.Skip(err.Error())
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	var exists bool
+	if err := pool.QueryRow(ctx, `SELECT to_regclass('public.pet_access') IS NOT NULL`).Scan(&exists); err != nil {
+		t.Fatalf("check schema: %v", err)
+	}
+	if !exists {
+		t.Skip("public.pet_access missing: run migrations first")
+	}
+	return pool
+}
+
+type fixture struct {
+	pool  *pgxpool.Pool
+	store *accessstore.Store
+	pets  *petstore.Store
+}
+
+func newFixture(t *testing.T) fixture {
+	t.Helper()
+	pool := testPool(t)
+	db := database.NewPostgresPgxForTest(pool)
+	return fixture{pool: pool, store: accessstore.New(db), pets: petstore.New(db)}
+}
+
+func (f fixture) user(t *testing.T, email string) string {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := f.pool.Exec(ctx, `DELETE FROM public.users WHERE email = $1`, email); err != nil {
+		t.Fatalf("cleanup user: %v", err)
+	}
+	var id string
+	if err := f.pool.QueryRow(ctx, `INSERT INTO public.users (name, email, password, active)
+VALUES ('Access Test', $1, 'x', true) RETURNING id::text`, email).Scan(&id); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = f.pool.Exec(context.Background(), `DELETE FROM public.users WHERE id = $1::uuid`, id)
+	})
+	return id
+}
+
+func (f fixture) pet(t *testing.T, ownerID, name, chip string) string {
+	t.Helper()
+	pet, err := f.pets.Create(context.Background(), ownerID, domain.NormalizePetDetails(domain.PetDetails{
+		Name:       name,
+		Species:    domain.PetSpeciesDog,
+		ChipNumber: chip,
+		Owner:      domain.PetOwnerContact{FullName: "Wilson", Phone: "+56 9 1234 5678"},
+	}))
+	if err != nil {
+		t.Fatalf("create pet: %v", err)
+	}
+	return pet.ID
+}
+
+func TestAccessStore_GetProfileDefaultsToOwnerAndUpsert(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	vet := f.user(t, "access-profile-vet@example.test")
+
+	p, err := f.store.GetProfile(ctx, vet)
+	if err != nil || p.AccountType != domain.AccountOwner || p.VerifiedAt != nil || p.UserID != vet {
+		t.Fatalf("default profile = %+v, %v", p, err)
+	}
+	verified := now
+	got, err := f.store.UpsertProfile(ctx, domain.Profile{UserID: vet, AccountType: domain.AccountVet, ProfessionalName: "Dra. Soto", Clinic: "Clínica Norte", VerifiedAt: &verified})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AccountType != domain.AccountVet || got.ProfessionalName != "Dra. Soto" || got.Clinic != "Clínica Norte" || !got.IsVerifiedVet() {
+		t.Fatalf("profile = %+v", got)
+	}
+	got, err = f.store.UpsertProfile(ctx, domain.Profile{UserID: vet, AccountType: domain.AccountVet, ProfessionalName: "Dra. Soto", Clinic: "Otra"})
+	if err != nil || got.Clinic != "Otra" || got.VerifiedAt != nil {
+		t.Fatalf("second upsert = %+v, %v", got, err)
+	}
+}
+
+func TestAccessStore_UniqueActivePerPetUser(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	owner := f.user(t, "access-uq-owner@example.test")
+	vet := f.user(t, "access-uq-vet@example.test")
+	petID := f.pet(t, owner, "Luna", "")
+
+	first, err := f.store.CreateRequest(ctx, petID, vet, now)
+	if err != nil || first.Status != domain.AccessPending || first.Kind != domain.AccountVet {
+		t.Fatalf("first request = %+v, %v", first, err)
+	}
+	again, err := f.store.CreateRequest(ctx, petID, vet, now.Add(time.Hour))
+	if err != nil || again.ID != first.ID {
+		t.Fatalf("duplicate pending request = %+v, %v; want %s", again, err, first.ID)
+	}
+	if _, err := f.store.Decide(ctx, owner, first.ID, true, now); err != nil {
+		t.Fatal(err)
+	}
+	again, err = f.store.CreateRequest(ctx, petID, vet, now.Add(2*time.Hour))
+	if err != nil || again.ID != first.ID || again.Status != domain.AccessActive {
+		t.Fatalf("request over active = %+v, %v", again, err)
+	}
+	granted, err := f.store.Grant(ctx, petID, vet, domain.AccountVet, now)
+	if err != nil || granted.ID != first.ID {
+		t.Fatalf("grant over active = %+v, %v", granted, err)
+	}
+	var open int
+	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM public.pet_access WHERE pet_id = $1::uuid AND user_id = $2::uuid`, petID, vet).Scan(&open); err != nil || open != 1 {
+		t.Fatalf("rows = %d, %v; want 1", open, err)
+	}
+	// The index, not only the upserts, forbids a second open row.
+	_, err = f.pool.Exec(ctx, `INSERT INTO public.pet_access (pet_id, user_id, kind, status) VALUES ($1::uuid, $2::uuid, 'vet', 'pending')`, petID, vet)
+	if err == nil {
+		t.Fatal("second open row inserted")
+	}
+	// After a revocation a new row is allowed.
+	if _, err := f.store.Revoke(ctx, owner, first.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := f.store.Grant(ctx, petID, vet, domain.AccountVet, now)
+	if err != nil || fresh.ID == first.ID || fresh.Status != domain.AccessActive {
+		t.Fatalf("grant after revoke = %+v, %v", fresh, err)
+	}
+}
+
+func TestAccessStore_ActiveForIgnoresRevoked(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	owner := f.user(t, "access-active-owner@example.test")
+	vet := f.user(t, "access-active-vet@example.test")
+	walker := f.user(t, "access-active-walker@example.test")
+	petID := f.pet(t, owner, "Luna", "")
+
+	req, err := f.store.CreateRequest(ctx, petID, vet, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.ActiveFor(ctx, vet, petID, domain.AccountVet); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("pending ActiveFor err = %v, want ErrNotFound", err)
+	}
+	if _, err := f.store.Decide(ctx, owner, req.ID, true, now); err != nil {
+		t.Fatal(err)
+	}
+	a, err := f.store.ActiveFor(ctx, vet, petID, domain.AccountVet)
+	if err != nil || a.ID != req.ID || a.DecidedAt == nil {
+		t.Fatalf("active = %+v, %v", a, err)
+	}
+	if _, err := f.store.ActiveFor(ctx, vet, petID, domain.AccountWalker); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("wrong kind err = %v, want ErrNotFound", err)
+	}
+	revoked, err := f.store.Revoke(ctx, owner, req.ID, now.Add(time.Hour))
+	if err != nil || revoked.Status != domain.AccessRevoked || revoked.RevokedAt == nil {
+		t.Fatalf("revoked = %+v, %v", revoked, err)
+	}
+	if _, err := f.store.ActiveFor(ctx, vet, petID, domain.AccountVet); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("revoked ActiveFor err = %v, want ErrNotFound", err)
+	}
+	if _, err := f.store.Revoke(ctx, owner, req.ID, now); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("second revoke err = %v, want ErrNotFound", err)
+	}
+	if _, err := f.store.Grant(ctx, petID, walker, domain.AccountWalker, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.ActiveFor(ctx, walker, petID, domain.AccountWalker); err != nil {
+		t.Fatalf("walker ActiveFor: %v", err)
+	}
+}
+
+func TestAccessStore_DecideAndRevokeAreOwnerScoped(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	owner := f.user(t, "access-scope-owner@example.test")
+	other := f.user(t, "access-scope-other@example.test")
+	vet := f.user(t, "access-scope-vet@example.test")
+	petID := f.pet(t, owner, "Luna", "")
+	req, err := f.store.CreateRequest(ctx, petID, vet, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.store.Decide(ctx, other, req.ID, true, now); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("foreign decide err = %v, want ErrNotFound", err)
+	}
+	if _, err := f.store.Decide(ctx, owner, "not-a-uuid", true, now); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("bad id decide err = %v, want ErrNotFound", err)
+	}
+	rejected, err := f.store.Decide(ctx, owner, req.ID, false, now)
+	if err != nil || rejected.Status != domain.AccessRejected || rejected.DecidedAt == nil {
+		t.Fatalf("reject = %+v, %v", rejected, err)
+	}
+	if _, err := f.store.Decide(ctx, owner, req.ID, true, now); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("decide twice err = %v, want ErrNotFound", err)
+	}
+	if _, err := f.store.ListForPet(ctx, other, petID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("foreign list err = %v, want ErrNotFound", err)
+	}
+	list, err := f.store.ListForPet(ctx, owner, petID)
+	if err != nil || len(list) != 0 {
+		t.Fatalf("list after reject = %+v, %v", list, err)
+	}
+
+	at, ok, err := f.store.LastRejection(ctx, vet, petID)
+	if err != nil || !ok || !at.Equal(now) {
+		t.Fatalf("LastRejection = %v, %v, %v", at, ok, err)
+	}
+	if _, ok, err := f.store.LastRejection(ctx, other, petID); err != nil || ok {
+		t.Fatalf("LastRejection other = %v, %v", ok, err)
+	}
+
+	again, err := f.store.CreateRequest(ctx, petID, vet, now.Add(time.Hour))
+	if err != nil || again.ID == req.ID || again.Status != domain.AccessPending {
+		t.Fatalf("request after rejection = %+v, %v", again, err)
+	}
+	if _, err := f.store.Revoke(ctx, other, again.ID, now); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("foreign revoke err = %v, want ErrNotFound", err)
+	}
+	list, err = f.store.ListForPet(ctx, owner, petID)
+	if err != nil || len(list) != 1 || list[0].ID != again.ID {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	if _, err := f.store.CreateRequest(ctx, "00000000-0000-0000-0000-000000000000", vet, now); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("unknown pet err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestAccessStore_FindPetsByChipReturnsAllOwners(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	const chip = "985112345678901"
+	ownerA := f.user(t, "access-chip-a@example.test")
+	ownerB := f.user(t, "access-chip-b@example.test")
+	a := f.pet(t, ownerA, "Luna", chip)
+	b := f.pet(t, ownerB, "Rocky", "985 112 345 678 901") // stored normalized
+	f.pet(t, ownerA, "Sin chip", "")
+	f.pet(t, ownerB, "Otro", "985112345678999")
+
+	pets, err := f.store.FindPetsByChip(ctx, chip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := []string{}
+	for _, p := range pets {
+		if p.ChipNumber != chip {
+			t.Fatalf("pet %s chip = %q", p.ID, p.ChipNumber)
+		}
+		got = append(got, p.ID)
+	}
+	want := []string{a, b}
+	sort.Strings(got)
+	sort.Strings(want)
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("pets = %v, want %v", got, want)
+	}
+	none, err := f.store.FindPetsByChip(ctx, "111111111")
+	if err != nil || len(none) != 0 {
+		t.Fatalf("no match = %v, %v", none, err)
+	}
+}
+
+func TestAccessStore_ListPatientsOnlyActive(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	owner := f.user(t, "access-pat-owner@example.test")
+	vet := f.user(t, "access-pat-vet@example.test")
+	pActive := f.pet(t, owner, "Zeta", "")
+	pPending := f.pet(t, owner, "Beta", "")
+	pRevoked := f.pet(t, owner, "Alfa", "")
+	if _, err := f.store.Grant(ctx, pActive, vet, domain.AccountVet, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.CreateRequest(ctx, pPending, vet, now); err != nil {
+		t.Fatal(err)
+	}
+	g, err := f.store.Grant(ctx, pRevoked, vet, domain.AccountVet, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Revoke(ctx, owner, g.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	pets, err := f.store.ListPatients(ctx, vet)
+	if err != nil || len(pets) != 1 || pets[0].ID != pActive {
+		t.Fatalf("patients = %+v, %v", pets, err)
+	}
+}
+
+// TestMigration_000023_DownThenUp runs the whole migration chain on a scratch
+// database (never the shared one, other packages use it in parallel).
+func TestMigration_000023_DownThenUp(t *testing.T) {
+	dsn, err := testdb.RequireURL()
+	if err != nil {
+		t.Skip(err.Error())
+	}
+	ctx := context.Background()
+	u, _ := url.Parse(dsn)
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer admin.Close(ctx)
+	const scratch = "base_golang_test_mig23"
+	if _, err := admin.Exec(ctx, `DROP DATABASE IF EXISTS `+scratch); err != nil {
+		t.Skipf("cannot manage scratch database: %v", err)
+	}
+	if _, err := admin.Exec(ctx, `CREATE DATABASE `+scratch); err != nil {
+		t.Skipf("cannot create scratch database: %v", err)
+	}
+	t.Cleanup(func() { _, _ = admin.Exec(context.Background(), `DROP DATABASE IF EXISTS `+scratch+` WITH (FORCE)`) })
+	u.Path = "/" + scratch
+	conn, err := pgx.Connect(ctx, u.String())
+	if err != nil {
+		t.Fatalf("connect scratch: %v", err)
+	}
+	defer conn.Close(ctx)
+
+	dir := filepath.Join("..", "..", "..", "..", "..", "resources", "sql", "migrations")
+	run := func(name string) {
+		t.Helper()
+		body, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, string(body)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if _, err := conn.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS "uuid-ossp"`); err != nil {
+		t.Fatal(err)
+	}
+	ups, err := filepath.Glob(filepath.Join(dir, "*.up.sql"))
+	if err != nil || len(ups) == 0 {
+		t.Fatalf("migrations: %v %v", ups, err)
+	}
+	sort.Strings(ups)
+	for _, up := range ups {
+		run(filepath.Base(up))
+	}
+	exists := func(table string) bool {
+		var ok bool
+		if err := conn.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, "public."+table).Scan(&ok); err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	columnExists := func(table, column string) bool {
+		var ok bool
+		if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = $1 AND column_name = $2)`, table, column).Scan(&ok); err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	tables := []string{"user_profiles", "pet_access", "pet_walker_comments", "account_invitations"}
+	for _, tb := range tables {
+		if !exists(tb) {
+			t.Fatalf("after up: %s missing", tb)
+		}
+	}
+
+	// Seed a notification of a new kind plus a tag one that must survive the down.
+	var owner, pet string
+	if err := conn.QueryRow(ctx, `INSERT INTO public.users (name, email, password) VALUES ('o', 'mig@example.test', 'x') RETURNING id::text`).Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRow(ctx, `INSERT INTO public.pets (owner_id, name, species, owner_full_name, owner_phone) VALUES ($1::uuid, 'Luna', 'dog', 'W', '+56 9 1234 5678') RETURNING id::text`, owner).Scan(&pet); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `INSERT INTO public.notifications (user_id, kind, pet_id) VALUES ($1::uuid, 'access_requested', $2::uuid)`, owner, pet); err != nil {
+		t.Fatalf("access notification without tag: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `INSERT INTO public.notifications (user_id, kind, pet_id) VALUES ($1::uuid, 'tag_scanned', $2::uuid)`, owner, pet); err == nil {
+		t.Fatal("tag notification without tag accepted")
+	}
+
+	run("000023_perfiles.down.sql")
+	for _, tb := range tables {
+		if exists(tb) {
+			t.Fatalf("after down: %s still exists", tb)
+		}
+	}
+	if columnExists("pet_vaccines", "recorded_by") || columnExists("pet_vaccines", "recorded_by_label") {
+		t.Fatal("after down: pet_vaccines signature columns remain")
+	}
+	var left int
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM public.notifications WHERE kind = 'access_requested'`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("new-kind notifications after down = %d, %v", left, err)
+	}
+	if _, err := conn.Exec(ctx, `INSERT INTO public.notifications (user_id, kind, pet_id) VALUES ($1::uuid, 'walker_comment', $2::uuid)`, owner, pet); err == nil {
+		t.Fatal("down left the new kinds allowed")
+	}
+
+	run("000023_perfiles.up.sql")
+	for _, tb := range tables {
+		if !exists(tb) {
+			t.Fatalf("after second up: %s missing", tb)
+		}
+	}
+	if !columnExists("pet_vaccines", "recorded_by") || !columnExists("pet_vaccines", "recorded_by_label") {
+		t.Fatal("after second up: pet_vaccines signature columns missing")
+	}
+	if _, err := conn.Exec(ctx, `INSERT INTO public.notifications (user_id, kind, pet_id) VALUES ($1::uuid, 'walker_comment', $2::uuid)`, owner, pet); err != nil {
+		t.Fatalf("walker_comment after second up: %v", err)
+	}
+}
