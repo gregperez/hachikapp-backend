@@ -93,3 +93,23 @@ func TestSetVerificationIsAKnownAction(t *testing.T) {
 		t.Fatalf("set_verification was dropped: %d events", len(store.events))
 	}
 }
+
+func TestSignupEventsAreSecurityEvents(t *testing.T) {
+	t.Parallel()
+	store := &memStore{}
+	rec, err := audit.NewRecorder(slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)), store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.PrivilegeChange(context.Background(), "signup", "user-1", "user-1", nil, nil)
+	rec.PrivilegeChange(context.Background(), "email_verified", "user-1", "user-1", nil, nil)
+	rec.PrivilegeChange(context.Background(), "assign_roles", "admin-1", "user-1", []string{"r1"}, nil)
+	if len(store.events) != 3 {
+		t.Fatalf("events=%d, want 3", len(store.events))
+	}
+	for i, want := range []string{domain.AuditCategorySecurity, domain.AuditCategorySecurity, domain.AuditCategoryPrivilege} {
+		if e := store.events[i]; e.Category != want || e.SubjectType != domain.AuditSubjectUser || e.SubjectID != "user-1" {
+			t.Fatalf("event %d=%+v, want category %s", i, e, want)
+		}
+	}
+}

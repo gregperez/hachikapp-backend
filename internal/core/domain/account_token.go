@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"io"
 	"time"
 )
 
@@ -34,4 +35,31 @@ type AccountToken struct {
 	UserID    string
 	Purpose   AccountTokenPurpose
 	ExpiresAt time.Time
+}
+
+// VerifyEmailTTL is how long an email verification link can be used.
+const VerifyEmailTTL = 24 * time.Hour
+
+// Limits of the self-registration fields, as the API validates them.
+const (
+	MaxSignupFieldRunes = 120
+	MaxEmailBytes       = 254
+)
+
+// NewAccountToken returns a new account link token: 256 random bits from r
+// as unpadded base64url, like an invitation token.
+func NewAccountToken(r io.Reader) (string, error) {
+	return NewInvitationToken(r)
+}
+
+// AccountTokenHash is the stored form of an account token: the hex SHA-256
+// of the token as sent in the link.
+func AccountTokenHash(token string) string {
+	return InvitationTokenHash(token)
+}
+
+// ValidAccountTokenFormat reports whether token can be a token made by
+// NewAccountToken, so malformed input never reaches the database.
+func ValidAccountTokenFormat(token string) bool {
+	return ValidInvitationTokenFormat(token)
 }

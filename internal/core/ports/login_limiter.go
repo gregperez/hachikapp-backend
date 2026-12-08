@@ -33,6 +33,19 @@ const (
 	// InvitationAcceptLimit caps anonymous walker invitation acceptances per
 	// client IP, so invitation tokens cannot be guessed at speed.
 	InvitationAcceptLimit LoginLimitScope = "invitation_accept"
+
+	// Public self-registration. IP scopes are keyed by a hash of the client
+	// IP and answer 429 when exceeded; email scopes are keyed by a hash of the
+	// lower-cased email and are silent (same answer, nothing sent), so a third
+	// party can neither block a victim nor learn whether the email exists.
+	SignupIPLimit    LoginLimitScope = "signup_ip"
+	SignupEmailLimit LoginLimitScope = "signup_email"
+	ResendIPLimit    LoginLimitScope = "resend_verification_ip"
+	ResendEmailLimit LoginLimitScope = "resend_verification_email"
+	VerifyIPLimit    LoginLimitScope = "verify_email_ip"
+	// VerifyResendCooldown spaces the verification emails of one email
+	// address (sent by signup or resend-verification).
+	VerifyResendCooldown LoginLimitScope = "verify_resend_cooldown"
 )
 
 // LoginLimitResult reports whether a request may proceed.

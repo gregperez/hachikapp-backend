@@ -81,6 +81,9 @@ var allowedAuditActions = map[string]string{
 	"access_reject":  AuditCategoryPrivilege,
 	"access_invite":  AuditCategoryPrivilege,
 	"access_revoke":  AuditCategoryPrivilege,
+	// Public self-registration (Registro publico); the subject is the user.
+	"signup":         AuditCategorySecurity,
+	"email_verified": AuditCategorySecurity,
 }
 
 var allowedAuditMetadataKeys = map[string]struct{}{
