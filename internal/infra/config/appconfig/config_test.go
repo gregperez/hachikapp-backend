@@ -527,3 +527,33 @@ func TestSMTPPasswordNeverInErrors(t *testing.T) {
 		t.Fatal("formatting SMTPConfig leaks the password")
 	}
 }
+
+func TestLoadServerAddressFromPORT(t *testing.T) {
+	t.Setenv("DB_HOST", "localhost")
+	t.Setenv("DB_PORT", "5432")
+	t.Setenv("DB_NAME", "base_golang_test")
+	t.Setenv("DB_USER", "postgres")
+	t.Setenv("DB_PASSWORD", "secret-password-value")
+	t.Setenv("DB_SSLMODE", "disable")
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("CORS_ALLOWED_ORIGINS", "http://localhost:3000")
+	t.Setenv("SERVER_ADDR", "")
+	t.Setenv("PORT", "10000")
+
+	cfg, err := appconfig.Load(appconfig.DatabaseConfig{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Server.Address != ":10000" {
+		t.Fatalf("address=%q, want :10000", cfg.Server.Address)
+	}
+
+	t.Setenv("SERVER_ADDR", "127.0.0.1:9000")
+	cfg, err = appconfig.Load(appconfig.DatabaseConfig{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Server.Address != "127.0.0.1:9000" {
+		t.Fatalf("SERVER_ADDR must win over PORT, got %q", cfg.Server.Address)
+	}
+}
