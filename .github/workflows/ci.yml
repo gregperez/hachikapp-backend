@@ -21,10 +21,10 @@ jobs:
       matrix:
         # Minimum supported (go.mod) and preferred toolchain (go.mod toolchain line).
         include:
-          - go-version: "1.26.6"
+          - go-version: "1.26.11"
             toolchain: local
             name: go-min
-          - go-version: "1.27.1"
+          - go-version: "1.27.4"
             toolchain: local
             name: go-preferred
     name: verify (${{ matrix.name }})

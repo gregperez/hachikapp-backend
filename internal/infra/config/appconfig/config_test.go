@@ -9,6 +9,8 @@ import (
 )
 
 func TestLoadFromEnv(t *testing.T) {
+	// A DATABASE_URL exported in the developer shell would override DB_* below.
+	t.Setenv("DATABASE_URL", "")
 	t.Setenv("DB_HOST", "localhost")
 	t.Setenv("DB_PORT", "5432")
 	t.Setenv("DB_NAME", "base_golang_test")
@@ -529,6 +531,7 @@ func TestSMTPPasswordNeverInErrors(t *testing.T) {
 }
 
 func TestLoadServerAddressFromPORT(t *testing.T) {
+	t.Setenv("DATABASE_URL", "")
 	t.Setenv("DB_HOST", "localhost")
 	t.Setenv("DB_PORT", "5432")
 	t.Setenv("DB_NAME", "base_golang_test")
