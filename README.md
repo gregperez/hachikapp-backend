@@ -120,7 +120,7 @@ transaction as the sensitive account update.
 
 ## Dependencies
 
-Go minimum **1.26.6** / preferred toolchain **1.27.1**. Update policy: [docs/dependency-policy.md](docs/dependency-policy.md).
+Go minimum **1.26.11** / preferred toolchain **1.27.4**. Update policy: [docs/dependency-policy.md](docs/dependency-policy.md).
 
 The repository resolves `authBase/v4@v4.3.1` through the public Go module
 proxy. Checked-in filesystem `replace` directives are rejected by
