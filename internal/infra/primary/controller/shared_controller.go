@@ -22,6 +22,7 @@ import (
 type SharedController struct {
 	authorization authBaseCore.AuthorizationUseCase[domain.User, *ginadapter.Context]
 	shared        core.SharedUseCase
+	vaccines      core.VetVaccineUseCase
 	r             *gin.Engine
 }
 
@@ -31,6 +32,12 @@ func NewSharedController(
 	r *gin.Engine,
 ) *SharedController {
 	return &SharedController{authorization: authorization, shared: shared, r: r}
+}
+
+// WithVaccines adds the routes of the doses vets sign on their patients.
+func (sc *SharedController) WithVaccines(vaccines core.VetVaccineUseCase) *SharedController {
+	sc.vaccines = vaccines
+	return sc
 }
 
 func (sc *SharedController) RunController() {
@@ -44,6 +51,9 @@ func (sc *SharedController) RunController() {
 		shared.GET("/:id", sc.GetPet())
 		shared.GET("/:id/photo", sc.GetPhoto())
 		shared.POST("/:id/comments", sc.AddComment())
+		if sc.vaccines != nil {
+			sc.registerVaccineRoutes(shared)
+		}
 	}
 	owner := sc.r.Group("/v1/pets/:id/comments")
 	owner.Use(ginadapter.Middleware(sc.authorization.AuthorizeJWT()))

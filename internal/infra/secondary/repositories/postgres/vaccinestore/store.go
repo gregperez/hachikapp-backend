@@ -20,7 +20,8 @@ const (
 
 	vaccineColumns = `v.id::text, v.pet_id::text, v.owner_id::text, v.name, v.series_key, v.applied_on,
 v.period_kind, v.period_value, v.next_due_on, v.next_due_manual, v.vet_name, v.place,
-v.has_photo, v.has_certificate, v.version, v.created_at, v.updated_at`
+v.has_photo, v.has_certificate, coalesce(v.recorded_by::text, ''), v.recorded_by_label,
+v.version, v.created_at, v.updated_at`
 )
 
 // Store persists vaccine doses, files and reminders.
@@ -97,11 +98,11 @@ func (s *Store) Create(ctx context.Context, v domain.Vaccine, loc *time.Location
 		var err error
 		created, err = scanVaccine(tx.QueryRow(ctx, `INSERT INTO public.pet_vaccines AS v (
     pet_id, owner_id, name, series_key, applied_on, period_kind, period_value,
-    next_due_on, next_due_manual, vet_name, place
-) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+    next_due_on, next_due_manual, vet_name, place, recorded_by, recorded_by_label
+) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULLIF($12, '')::uuid, $13)
 RETURNING `+vaccineColumns,
 			v.PetID, v.OwnerID, v.Name, v.SeriesKey, v.AppliedOn, string(v.PeriodKind), v.PeriodValue,
-			v.NextDueOn, v.NextDueManual, v.VetName, v.Place))
+			v.NextDueOn, v.NextDueManual, v.VetName, v.Place, v.RecordedBy, v.RecordedByLabel))
 		if err != nil {
 			return err
 		}
@@ -122,11 +123,19 @@ func (s *Store) Update(ctx context.Context, v domain.Vaccine, expectedVersion in
 		var (
 			previousKey string
 			version     int64
+			stored      domain.Vaccine
 		)
-		if err := tx.QueryRow(ctx, `SELECT series_key, version FROM public.pet_vaccines
+		if err := tx.QueryRow(ctx, `SELECT series_key, version, coalesce(recorded_by::text, ''), recorded_by_label
+FROM public.pet_vaccines
 WHERE id = $1::uuid AND pet_id = $2::uuid
-FOR UPDATE`, v.ID, v.PetID).Scan(&previousKey, &version); err != nil {
+FOR UPDATE`, v.ID, v.PetID).Scan(&previousKey, &version, &stored.RecordedBy, &stored.RecordedByLabel); err != nil {
 			return err
+		}
+		switch {
+		case v.RecordedBy == "" && stored.Signed():
+			return domain.ErrVaccineLocked
+		case v.RecordedBy != "" && stored.RecordedBy != v.RecordedBy:
+			return domain.ErrNotFound
 		}
 		if version != expectedVersion {
 			return domain.ErrStaleVersion
@@ -134,11 +143,12 @@ FOR UPDATE`, v.ID, v.PetID).Scan(&previousKey, &version); err != nil {
 		var err error
 		updated, err = scanVaccine(tx.QueryRow(ctx, `UPDATE public.pet_vaccines AS v SET
     name = $2, series_key = $3, applied_on = $4, period_kind = $5, period_value = $6,
-    next_due_on = $7, next_due_manual = $8, vet_name = $9, place = $10, version = v.version + 1
+    next_due_on = $7, next_due_manual = $8, vet_name = $9, place = $10, recorded_by_label = $11,
+    version = v.version + 1
 WHERE v.id = $1::uuid
 RETURNING `+vaccineColumns,
 			v.ID, v.Name, v.SeriesKey, v.AppliedOn, string(v.PeriodKind), v.PeriodValue,
-			v.NextDueOn, v.NextDueManual, v.VetName, v.Place))
+			v.NextDueOn, v.NextDueManual, v.VetName, v.Place, v.RecordedByLabel))
 		if err != nil {
 			return err
 		}
@@ -206,7 +216,8 @@ func (s *Store) inTx(ctx context.Context, op string, fn func(tx database.Transac
 func mapErr(op string, err error) error {
 	var pgErr *pgconn.PgError
 	switch {
-	case errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrStaleVersion), errors.Is(err, domain.ErrVaccineLimitReached):
+	case errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrStaleVersion), errors.Is(err, domain.ErrVaccineLimitReached),
+		errors.Is(err, domain.ErrVaccineLocked):
 		return err
 	case errors.Is(err, pgx.ErrNoRows):
 		return domain.ErrNotFound
@@ -223,7 +234,7 @@ func scanVaccine(row pgx.Row) (domain.Vaccine, error) {
 	)
 	if err := row.Scan(&v.ID, &v.PetID, &v.OwnerID, &v.Name, &v.SeriesKey, &v.AppliedOn,
 		&kind, &v.PeriodValue, &v.NextDueOn, &v.NextDueManual, &v.VetName, &v.Place,
-		&v.HasPhoto, &v.HasCertificate, &v.Version, &v.CreatedAt, &v.UpdatedAt); err != nil {
+		&v.HasPhoto, &v.HasCertificate, &v.RecordedBy, &v.RecordedByLabel, &v.Version, &v.CreatedAt, &v.UpdatedAt); err != nil {
 		return domain.Vaccine{}, err
 	}
 	v.PeriodKind = domain.VaccinePeriodKind(kind)

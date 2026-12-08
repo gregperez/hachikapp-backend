@@ -70,6 +70,13 @@ func (m *memVaccines) Update(_ context.Context, v domain.Vaccine, expected int64
 	if i < 0 {
 		return domain.Vaccine{}, domain.ErrNotFound
 	}
+	// Like the store: the signer never changes.
+	switch stored := m.doses[i]; {
+	case v.RecordedBy == "" && stored.Signed():
+		return domain.Vaccine{}, domain.ErrVaccineLocked
+	case v.RecordedBy != "" && stored.RecordedBy != v.RecordedBy:
+		return domain.Vaccine{}, domain.ErrNotFound
+	}
 	if m.doses[i].Version != expected {
 		return domain.Vaccine{}, domain.ErrStaleVersion
 	}

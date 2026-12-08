@@ -224,3 +224,34 @@ func TestReminderTimesNilLocFallsBackToUTC(t *testing.T) {
 		t.Fatal(g)
 	}
 }
+
+func TestVaccineSignature(t *testing.T) {
+	name, place, label := VaccineSignature(Profile{ProfessionalName: "  Dra.  Vera Soto ", Clinic: "Clínica  Sur"})
+	if name != "Dra. Vera Soto" || place != "Clínica Sur" || label != "Dra. Vera Soto, Clínica Sur" {
+		t.Fatalf("got %q %q %q", name, place, label)
+	}
+	if _, _, label := VaccineSignature(Profile{ProfessionalName: "Dr. Solo"}); label != "Dr. Solo" {
+		t.Fatalf("no clinic label=%q", label)
+	}
+	long := strings.Repeat("ñ", 120)
+	name, place, label = VaccineSignature(Profile{ProfessionalName: long, Clinic: long})
+	if len([]rune(name)) != MaxVaccineVetLength || len([]rune(place)) != MaxVaccinePlaceLength || len([]rune(label)) != MaxVaccineSignatureLength {
+		t.Fatalf("lengths %d %d %d", len([]rune(name)), len([]rune(place)), len([]rune(label)))
+	}
+}
+
+func TestVaccineSignedAndLocked(t *testing.T) {
+	cases := []struct {
+		v    Vaccine
+		want bool
+	}{
+		{Vaccine{}, false},
+		{Vaccine{RecordedBy: "vet"}, true},
+		{Vaccine{RecordedByLabel: "Dra. X"}, true}, // the vet account was deleted
+	}
+	for _, c := range cases {
+		if c.v.Signed() != c.want || NewVaccineView(c.v, StatusSingle).Locked != c.want {
+			t.Fatalf("%+v signed=%v want %v", c.v, c.v.Signed(), c.want)
+		}
+	}
+}

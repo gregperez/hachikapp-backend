@@ -148,20 +148,32 @@ func (s *SharedService) ListComments(ctx context.Context, ownerID, petID string)
 // (and unknown types) get domain.ErrNotFound. served is false for a vet whose
 // verification was withdrawn: none of its accesses has effect (spec 12.5).
 func (s *SharedService) viewer(ctx context.Context, userID string) (kind domain.AccountType, served bool, err error) {
-	if strings.TrimSpace(userID) == "" {
-		return "", false, domain.ErrForbidden
-	}
-	profile, err := s.access.GetProfile(ctx, userID)
+	profile, served, err := sharedViewer(ctx, s.access, userID)
 	if err != nil {
-		return "", false, fmt.Errorf("get viewer profile: %w", err)
+		return "", false, err
+	}
+	return profile.AccountType, served, nil
+}
+
+// sharedViewer is the one check of who may use the shared views, used by the
+// shared and vaccine services: the caller's profile for vets and walkers,
+// domain.ErrNotFound for owners and unknown types. served is false for a vet
+// that is not verified.
+func sharedViewer(ctx context.Context, accessPort ports.AccessPort, userID string) (profile domain.Profile, served bool, err error) {
+	if strings.TrimSpace(userID) == "" {
+		return domain.Profile{}, false, domain.ErrForbidden
+	}
+	profile, err = accessPort.GetProfile(ctx, userID)
+	if err != nil {
+		return domain.Profile{}, false, fmt.Errorf("get viewer profile: %w", err)
 	}
 	switch profile.AccountType {
 	case domain.AccountVet:
-		return domain.AccountVet, profile.IsVerifiedVet(), nil
+		return profile, profile.IsVerifiedVet(), nil
 	case domain.AccountWalker:
-		return domain.AccountWalker, true, nil
+		return profile, true, nil
 	}
-	return "", false, domain.ErrNotFound
+	return domain.Profile{}, false, domain.ErrNotFound
 }
 
 // dayStart is the start of now's calendar day in the service's zone.

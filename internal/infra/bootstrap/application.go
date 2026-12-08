@@ -200,7 +200,8 @@ func (a *Application) wire(opts Options) error {
 	if err != nil {
 		return fmt.Errorf("load vaccine time zone: %w", err)
 	}
-	vaccineUseCase := services.NewVaccineService(vaccinestore.New(a.DB), petStore, vaccineLoc)
+	vaccineUseCase := services.NewVaccineService(vaccinestore.New(a.DB), petStore, vaccineLoc).
+		WithVetAccess(accessStore, accessStore)
 	tagStore := tagstore.New(a.DB)
 	tagUseCase := services.NewTagService(tagStore, petStore, rand.Reader)
 	publicTagUseCase := services.NewPublicTagService(tagStore, tagStore, petStore, photoStore, []byte(opts.Config.Public.VisitorPepper), rand.Reader).
@@ -292,6 +293,7 @@ func (a *Application) wire(opts Options) error {
 				Settings:       settingsUseCase,
 				Pets:           petUseCase,
 				Vaccines:       vaccineUseCase,
+				VetVaccines:    vaccineUseCase,
 				Tags:           tagUseCase,
 				PublicTags:     publicTagUseCase,
 				Notifications:  notificationUseCase,
@@ -448,6 +450,7 @@ type routeDeps struct {
 	Settings       core.SettingsUseCase
 	Pets           core.PetUseCase
 	Vaccines       core.VaccineUseCase
+	VetVaccines    core.VetVaccineUseCase
 	Tags           core.TagUseCase
 	PublicTags     core.PublicTagUseCase
 	Notifications  core.NotificationUseCase
@@ -491,7 +494,7 @@ func registerRoutes(r *gin.Engine, deps routeDeps) {
 	controller.NewTagAdminController(deps.Authz, deps.Tags, deps.PublicBaseURL, r).RunController()
 	controller.NewPublicTagController(deps.PublicTags, deps.PublicLimiter, deps.OriginResolver, deps.VisitorPepper, r).RunController()
 	controller.NewAccessController(deps.Authz, deps.Access, deps.AccessLimiter, r).RunController()
-	controller.NewSharedController(deps.Authz, deps.Shared, r).RunController()
+	controller.NewSharedController(deps.Authz, deps.Shared, r).WithVaccines(deps.VetVaccines).RunController()
 }
 
 func (a *Application) wireOIDC(

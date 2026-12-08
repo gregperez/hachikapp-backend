@@ -127,7 +127,7 @@ func (vc *VaccineController) Create() gin.HandlerFunc {
 
 // Update godoc
 // @Summary Update a vaccine dose
-// @Description Replaces the dose. The version from the last read is required; a stale version returns 409.
+// @Description Replaces the dose. The version from the last read is required; a stale version returns 409, and so does a dose signed by a vet (code VACCINE_LOCKED).
 // @Tags Vaccines
 // @Security BearerAuth
 // @Accept json
@@ -163,6 +163,7 @@ func (vc *VaccineController) Update() gin.HandlerFunc {
 
 // Delete godoc
 // @Summary Delete a vaccine dose
+// @Description A dose signed by a vet cannot be deleted by its owner (409, code VACCINE_LOCKED); the same holds for its photo and certificate.
 // @Tags Vaccines
 // @Security BearerAuth
 // @Param id path string true "Pet ID"
@@ -170,6 +171,7 @@ func (vc *VaccineController) Update() gin.HandlerFunc {
 // @Success 204
 // @Failure 401 {object} httpapi.Problem
 // @Failure 404 {object} httpapi.Problem
+// @Failure 409 {object} httpapi.Problem
 // @Router /v1/pets/{id}/vaccines/{vid} [delete]
 func (vc *VaccineController) Delete() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -200,6 +202,7 @@ func (vc *VaccineController) Delete() gin.HandlerFunc {
 // @Failure 404 {object} httpapi.Problem
 // @Failure 413 {object} httpapi.Problem
 // @Failure 422 {object} httpapi.Problem
+// @Failure 409 {object} httpapi.Problem
 // @Router /v1/pets/{id}/vaccines/{vid}/photo [put]
 func (vc *VaccineController) PutPhoto() gin.HandlerFunc { return vc.putFile(domain.VaccineFilePhoto) }
 
@@ -226,6 +229,7 @@ func (vc *VaccineController) GetPhoto() gin.HandlerFunc { return vc.getFile(doma
 // @Success 204
 // @Failure 401 {object} httpapi.Problem
 // @Failure 404 {object} httpapi.Problem
+// @Failure 409 {object} httpapi.Problem
 // @Router /v1/pets/{id}/vaccines/{vid}/photo [delete]
 func (vc *VaccineController) DeletePhoto() gin.HandlerFunc {
 	return vc.deleteFile(domain.VaccineFilePhoto)
@@ -247,6 +251,7 @@ func (vc *VaccineController) DeletePhoto() gin.HandlerFunc {
 // @Failure 404 {object} httpapi.Problem
 // @Failure 413 {object} httpapi.Problem
 // @Failure 422 {object} httpapi.Problem
+// @Failure 409 {object} httpapi.Problem
 // @Router /v1/pets/{id}/vaccines/{vid}/certificate [put]
 func (vc *VaccineController) PutCertificate() gin.HandlerFunc {
 	return vc.putFile(domain.VaccineFileCertificate)
@@ -279,6 +284,7 @@ func (vc *VaccineController) GetCertificate() gin.HandlerFunc {
 // @Success 204
 // @Failure 401 {object} httpapi.Problem
 // @Failure 404 {object} httpapi.Problem
+// @Failure 409 {object} httpapi.Problem
 // @Router /v1/pets/{id}/vaccines/{vid}/certificate [delete]
 func (vc *VaccineController) DeleteCertificate() gin.HandlerFunc {
 	return vc.deleteFile(domain.VaccineFileCertificate)
@@ -288,35 +294,14 @@ func (vc *VaccineController) DeleteCertificate() gin.HandlerFunc {
 // raw file; the original name travels URL-encoded in X-Filename. The
 // Content-Type header is not trusted: the type is detected from the bytes.
 func (vc *VaccineController) putFile(kind domain.VaccineFileKind) gin.HandlerFunc {
-	limit := int64(domain.MaxPetPhotoBytes)
-	if kind == domain.VaccineFileCertificate {
-		limit = domain.MaxVaccineCertificateBytes
-	}
 	return func(c *gin.Context) {
 		actor, ok := requireIdentity(vc.authorization, c)
 		if !ok {
 			return
 		}
-		var data []byte
-		if c.Request.Body != nil {
-			body := http.MaxBytesReader(c.Writer, c.Request.Body, limit)
-			defer body.Close()
-			var err error
-			if data, err = io.ReadAll(body); err != nil {
-				var maxErr *http.MaxBytesError
-				if errors.As(err, &maxErr) {
-					writeVaccineError(c, domain.ErrVaccineFileTooLarge)
-				} else {
-					writeVaccineError(c, domain.ErrInvalidVaccineFile)
-				}
-				return
-			}
-		}
-		filename := ""
-		if raw := c.GetHeader("X-Filename"); raw != "" {
-			if decoded, err := url.PathUnescape(raw); err == nil {
-				filename = decoded
-			}
+		data, filename, ok := readVaccineUpload(c, kind)
+		if !ok {
+			return
 		}
 		var err error
 		if kind == domain.VaccineFileCertificate {
@@ -332,6 +317,42 @@ func (vc *VaccineController) putFile(kind domain.VaccineFileKind) gin.HandlerFun
 	}
 }
 
+// readVaccineUpload reads the raw body of a dose file upload, up to 1 MiB for
+// a photo and 5 MiB for a certificate, and the URL-encoded X-Filename. On
+// failure it writes the problem and returns false.
+func readVaccineUpload(c *gin.Context, kind domain.VaccineFileKind) (data []byte, filename string, ok bool) {
+	limit := int64(domain.MaxPetPhotoBytes)
+	if kind == domain.VaccineFileCertificate {
+		limit = domain.MaxVaccineCertificateBytes
+	}
+	if c.Request.Body != nil {
+		body := http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+		defer body.Close()
+		var err error
+		if data, err = io.ReadAll(body); err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				writeVaccineError(c, domain.ErrVaccineFileTooLarge)
+			} else {
+				writeVaccineError(c, domain.ErrInvalidVaccineFile)
+			}
+			return nil, "", false
+		}
+	}
+	if raw := c.GetHeader("X-Filename"); raw != "" {
+		if decoded, err := url.PathUnescape(raw); err == nil {
+			filename = decoded
+		}
+	}
+	return data, filename, true
+}
+
+// writeVaccineFile sends a dose file as a non-cached attachment.
+func writeVaccineFile(c *gin.Context, file domain.VaccineFile) {
+	setDownloadHeaders(c, contentDisposition(file.Filename))
+	c.Data(http.StatusOK, file.ContentType, file.Data)
+}
+
 func (vc *VaccineController) getFile(kind domain.VaccineFileKind) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		actor, ok := requireIdentity(vc.authorization, c)
@@ -343,8 +364,7 @@ func (vc *VaccineController) getFile(kind domain.VaccineFileKind) gin.HandlerFun
 			writeVaccineError(c, err)
 			return
 		}
-		setDownloadHeaders(c, contentDisposition(file.Filename))
-		c.Data(http.StatusOK, file.ContentType, file.Data)
+		writeVaccineFile(c, file)
 	}
 }
 
@@ -464,6 +484,8 @@ func writeVaccineError(c *gin.Context, err error) {
 		httpapi.WriteProblem(c, httpapi.Conflict("The pet already has 200 vaccine records", requestID))
 	case errors.Is(err, domain.ErrStaleVersion):
 		httpapi.WriteProblem(c, httpapi.Conflict("The vaccine was updated by someone else", requestID))
+	case errors.Is(err, domain.ErrVaccineLocked):
+		httpapi.WriteProblem(c, httpapi.VaccineLocked(requestID))
 	default:
 		httpapi.WriteProblem(c, httpapi.MapError(err, requestID))
 	}
@@ -475,22 +497,25 @@ func toVaccineResponse(v domain.VaccineView) vaccout.VaccineResponse {
 		nextDue = v.NextDueOn.UTC().Format(vaccineDateLayout)
 	}
 	return vaccout.VaccineResponse{
-		ID:             v.ID,
-		PetID:          v.PetID,
-		Name:           v.Name,
-		AppliedOn:      v.AppliedOn.UTC().Format(vaccineDateLayout),
-		PeriodKind:     string(v.PeriodKind),
-		PeriodValue:    v.PeriodValue,
-		NextDueOn:      nextDue,
-		NextDueManual:  v.NextDueManual,
-		VetName:        v.VetName,
-		Place:          v.Place,
-		HasPhoto:       v.HasPhoto,
-		HasCertificate: v.HasCertificate,
-		Status:         string(v.Status),
-		Version:        v.Version,
-		CreatedAt:      v.CreatedAt.UTC().Format(time.RFC3339),
-		UpdatedAt:      v.UpdatedAt.UTC().Format(time.RFC3339),
+		ID:              v.ID,
+		PetID:           v.PetID,
+		Name:            v.Name,
+		AppliedOn:       v.AppliedOn.UTC().Format(vaccineDateLayout),
+		PeriodKind:      string(v.PeriodKind),
+		PeriodValue:     v.PeriodValue,
+		NextDueOn:       nextDue,
+		NextDueManual:   v.NextDueManual,
+		VetName:         v.VetName,
+		Place:           v.Place,
+		HasPhoto:        v.HasPhoto,
+		HasCertificate:  v.HasCertificate,
+		Locked:          v.Locked,
+		RecordedByLabel: v.RecordedByLabel,
+		SignedByMe:      v.SignedByViewer,
+		Status:          string(v.Status),
+		Version:         v.Version,
+		CreatedAt:       v.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt:       v.UpdatedAt.UTC().Format(time.RFC3339),
 	}
 }
 

@@ -23,12 +23,16 @@ type VaccinePort interface {
 	// domain.ErrNotFound when the pet is unknown or foreign.
 	List(ctx context.Context, ownerID, petID string) ([]domain.Vaccine, error)
 	Get(ctx context.Context, ownerID, petID, id string) (domain.Vaccine, error)
-	// Create stores v (ID, Version and timestamps are assigned) and returns
+	// Create stores v (ID, Version and timestamps are assigned), with its
+	// signature (RecordedBy, RecordedByLabel) when a vet signs it, and returns
 	// domain.ErrVaccineLimitReached when the pet already has
 	// domain.MaxVaccinesPerPet doses.
 	Create(ctx context.Context, v domain.Vaccine, loc *time.Location, now time.Time) (domain.Vaccine, error)
-	// Update replaces the editable fields of v.ID and returns
-	// domain.ErrStaleVersion when expectedVersion is outdated.
+	// Update replaces the editable fields of v.ID and its signature label, and
+	// returns domain.ErrStaleVersion when expectedVersion is outdated. The
+	// signer never changes: with an empty v.RecordedBy a signed dose is
+	// domain.ErrVaccineLocked, and with a vet in v.RecordedBy a dose that vet
+	// did not sign is domain.ErrNotFound.
 	Update(ctx context.Context, v domain.Vaccine, expectedVersion int64, loc *time.Location, now time.Time) (domain.Vaccine, error)
 	// Delete removes the dose with its files and reminders.
 	Delete(ctx context.Context, ownerID, petID, id string, loc *time.Location, now time.Time) error

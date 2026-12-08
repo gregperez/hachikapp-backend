@@ -23,11 +23,12 @@ func LimitRequestBody(maxBytes int64, exempt func(*http.Request) bool) gin.Handl
 	}
 }
 
-var vaccineCertificatePath = regexp.MustCompile(`^/v1/pets/[^/]+/vaccines/[^/]+/certificate$`)
+var vaccineCertificatePath = regexp.MustCompile(`^/v1/(shared/)?pets/[^/]+/vaccines/[^/]+/certificate$`)
 
 // IsVaccineCertificateUpload reports whether r is
-// PUT /v1/pets/{id}/vaccines/{vid}/certificate, the only route allowed to
-// exceed the global body limit. Its handler applies its own 5 MiB limit.
+// PUT /v1/pets/{id}/vaccines/{vid}/certificate or its vet twin under
+// /v1/shared/pets, the only routes allowed to exceed the global body limit.
+// Their handlers apply their own 5 MiB limit.
 func IsVaccineCertificateUpload(r *http.Request) bool {
 	return r.Method == http.MethodPut && vaccineCertificatePath.MatchString(r.URL.Path)
 }
