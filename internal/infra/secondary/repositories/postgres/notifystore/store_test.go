@@ -687,3 +687,92 @@ func TestListIncludesVaccineID(t *testing.T) {
 		t.Fatalf("vaccine delivery not claimed among %d", len(got))
 	}
 }
+
+func (f fixture) accessDraft(kind domain.NotificationKind, email bool) domain.NotificationDraft {
+	return domain.NotificationDraft{
+		UserID: f.userID, PetID: f.petID, Kind: kind, Email: email,
+		Payload: domain.NotificationPayload{PetName: "Luna", VetName: "Dra. Vera Soto", Clinic: "Clínica Sur", Decision: domain.AccessDecisionApproved},
+	}
+}
+
+func TestInsertEvent_AccessKindsWithoutTag(t *testing.T) {
+	f := newFixture(t, "access-kinds@example.test")
+	now := time.Now().UTC().Truncate(time.Second)
+	f.insert(t, f.accessDraft(domain.NotificationAccessRequested, true), "", "", now)
+	f.insert(t, f.accessDraft(domain.NotificationAccessDecided, true), "", "", now.Add(time.Second))
+
+	items := f.notifications(t)
+	if len(items) != 2 {
+		t.Fatalf("items = %+v", items)
+	}
+	decided, requested := items[0], items[1]
+	if requested.Kind != domain.NotificationAccessRequested || decided.Kind != domain.NotificationAccessDecided {
+		t.Fatalf("kinds = %s, %s", requested.Kind, decided.Kind)
+	}
+	for _, n := range items {
+		if n.TagID != "" || n.VaccineID != "" || n.ScanID != "" || n.PetID != f.petID {
+			t.Fatalf("target = %+v", n)
+		}
+		if n.Payload.VetName != "Dra. Vera Soto" || n.Payload.Clinic != "Clínica Sur" || n.Payload.PetName != "Luna" {
+			t.Fatalf("payload = %+v", n.Payload)
+		}
+	}
+	if decided.Payload.Decision != domain.AccessDecisionApproved {
+		t.Fatalf("decision = %q", decided.Payload.Decision)
+	}
+
+	// Both send right away, never grouped and never delayed.
+	rows, err := f.pool.Query(context.Background(), `SELECT d.next_attempt_at FROM public.notification_deliveries d
+JOIN public.notifications n ON n.id = d.notification_id WHERE n.user_id = $1::uuid ORDER BY n.created_at`, f.userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var next []time.Time
+	for rows.Next() {
+		var at time.Time
+		if err := rows.Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		next = append(next, at)
+	}
+	rows.Close()
+	if len(next) != 2 || !next[0].Equal(now) || !next[1].Equal(now.Add(time.Second)) {
+		t.Fatalf("next attempts = %v", next)
+	}
+
+	// The dispatcher claims tagless access deliveries like any other.
+	got, err := f.store.ClaimDue(context.Background(), now.Add(time.Minute), 1000, time.Minute)
+	if err != nil {
+		t.Fatalf("ClaimDue: %v", err)
+	}
+	claimed := 0
+	for _, d := range got {
+		if d.Notification.UserID == f.userID && d.Notification.TagID == "" && d.ToEmail == f.email {
+			claimed++
+		}
+	}
+	if claimed != 2 {
+		t.Fatalf("claimed %d access deliveries, want 2", claimed)
+	}
+}
+
+func TestWalkerComment_NoEmailDelivery(t *testing.T) {
+	f := newFixture(t, "walker-comment@example.test")
+	now := time.Now().UTC().Truncate(time.Second)
+	// Even a producer asking for an email gets only the bell.
+	f.insert(t, domain.NotificationDraft{
+		UserID: f.userID, PetID: f.petID, Kind: domain.NotificationWalkerComment, Email: true,
+		Payload: domain.NotificationPayload{PetName: "Luna", WalkerName: "Walter", Comment: "Paseamos 40 minutos."},
+	}, "", "", now)
+
+	items := f.notifications(t)
+	if len(items) != 1 || items[0].Kind != domain.NotificationWalkerComment || items[0].TagID != "" {
+		t.Fatalf("items = %+v", items)
+	}
+	if p := items[0].Payload; p.WalkerName != "Walter" || p.Comment != "Paseamos 40 minutos." {
+		t.Fatalf("payload = %+v", p)
+	}
+	if got := f.deliveryCount(t); got != 0 {
+		t.Fatalf("deliveries = %d, want 0", got)
+	}
+}

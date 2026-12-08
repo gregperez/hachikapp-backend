@@ -216,3 +216,47 @@ func TestVaccineNotificationResponseHasVaccineIDAndNoTagID(t *testing.T) {
 		t.Fatalf("payload carries tag fields: %s", raw)
 	}
 }
+
+func TestAccessNotificationResponseCarriesKindAndPayload(t *testing.T) {
+	cases := []struct {
+		n    domain.Notification
+		want map[string]any
+	}{
+		{domain.Notification{ID: testNotifID, PetID: "pet-1", Kind: domain.NotificationAccessRequested,
+			Payload: domain.NotificationPayload{PetName: "Luna", VetName: "Dra. Vera Soto", Clinic: "Clínica Sur"}},
+			map[string]any{"petName": "Luna", "vetName": "Dra. Vera Soto", "clinic": "Clínica Sur"}},
+		{domain.Notification{ID: testNotifID, PetID: "pet-1", Kind: domain.NotificationAccessDecided,
+			Payload: domain.NotificationPayload{PetName: "Luna", Decision: domain.AccessDecisionApproved}},
+			map[string]any{"petName": "Luna", "decision": "approved"}},
+		{domain.Notification{ID: testNotifID, PetID: "pet-1", Kind: domain.NotificationWalkerComment,
+			Payload: domain.NotificationPayload{PetName: "Luna", WalkerName: "Walter", Comment: "Paseamos 40 minutos."}},
+			map[string]any{"petName": "Luna", "walkerName": "Walter", "comment": "Paseamos 40 minutos."}},
+	}
+	for _, tc := range cases {
+		raw, err := json.Marshal(toNotificationResponse(tc.n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["kind"] != string(tc.n.Kind) || got["petId"] != "pet-1" {
+			t.Fatalf("response = %s", raw)
+		}
+		for _, absent := range []string{"tagId", "vaccineId", "scanId"} {
+			if _, ok := got[absent]; ok {
+				t.Fatalf("%s present: %s", absent, raw)
+			}
+		}
+		p := got["payload"].(map[string]any)
+		if len(p) != len(tc.want) {
+			t.Fatalf("payload = %v, want exactly %v", p, tc.want)
+		}
+		for k, v := range tc.want {
+			if p[k] != v {
+				t.Fatalf("payload[%s] = %v, want %v (%s)", k, p[k], v, raw)
+			}
+		}
+	}
+}

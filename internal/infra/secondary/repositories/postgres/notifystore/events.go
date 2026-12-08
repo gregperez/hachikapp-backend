@@ -18,8 +18,10 @@ import (
 // scan merge into that pending scan email instead of sending their own, as long
 // as it has not been claimed or attempted yet; the in-app notice is always
 // created. It must run inside a transaction (the grouping lock only holds there).
-// Vaccine reminders are never grouped and send immediately.
-// scanID and messageID may be empty (stored as NULL).
+// Vaccine reminders and access notices are never grouped and send immediately.
+// Walker comments never get an email, even when draft.Email is set.
+// draft.TagID, scanID and messageID may be empty (stored as NULL); the
+// notifications_target_chk constraint says which kinds need a tag or vaccine.
 func InsertEvent(ctx context.Context, tx database.Transaction, draft domain.NotificationDraft, scanID, messageID string, now time.Time) error {
 	payload, err := json.Marshal(draft.Payload)
 	if err != nil {
@@ -31,15 +33,16 @@ VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7::uuid, $8::json
 RETURNING id::text`, draft.UserID, string(draft.Kind), draft.PetID, nullable(draft.TagID), nullable(draft.VaccineID), nullable(scanID), nullable(messageID), payload, now).Scan(&notificationID); err != nil {
 		return fmt.Errorf("insert notification: %w", err)
 	}
-	if !draft.Email {
+	if !draft.Email || !draft.Kind.SendsEmail() {
 		return nil
 	}
 	nextAttempt := now
 	switch draft.Kind {
 	case domain.NotificationTagScanned:
 		nextAttempt = now.Add(domain.FirstEmailDelay)
-	case domain.NotificationVaccineDueSoon, domain.NotificationVaccineDue, domain.NotificationVaccineOverdue:
-		// Vaccine reminders never group: they send right away.
+	case domain.NotificationVaccineDueSoon, domain.NotificationVaccineDue, domain.NotificationVaccineOverdue,
+		domain.NotificationAccessRequested, domain.NotificationAccessDecided:
+		// Vaccine reminders and access notices never group: they send right away.
 	default:
 		grouped, err := groupIntoScanEmail(ctx, tx, draft, scanID, now)
 		if err != nil {

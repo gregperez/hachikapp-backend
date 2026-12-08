@@ -18,6 +18,24 @@ const (
 	NotificationVaccineDueSoon NotificationKind = "vaccine_due_soon"
 	NotificationVaccineDue     NotificationKind = "vaccine_due"
 	NotificationVaccineOverdue NotificationKind = "vaccine_overdue"
+
+	// NotificationAccessRequested tells an owner that a vet asks for access to
+	// a pet (bell and email).
+	NotificationAccessRequested NotificationKind = "access_requested"
+	// NotificationAccessDecided tells a vet the owner's answer to the request
+	// (bell and email), or a walker that an owner shared a pet (bell only).
+	NotificationAccessDecided NotificationKind = "access_decided"
+	// NotificationWalkerComment tells an owner a walker left a comment. It is
+	// bell only: it never sends an email.
+	NotificationWalkerComment NotificationKind = "walker_comment"
+)
+
+// Values of NotificationPayload.Decision on access_decided notices.
+const (
+	AccessDecisionApproved = "approved"
+	AccessDecisionRejected = "rejected"
+	// AccessDecisionInvited is a walker's access granted by the owner's invitation.
+	AccessDecisionInvited = "invited"
 )
 
 const (
@@ -59,6 +77,12 @@ func (k NotificationKind) IsVaccine() bool {
 	return false
 }
 
+// SendsEmail reports whether the kind may have an email delivery. Walker
+// comments are bell only (spec 10.4).
+func (k NotificationKind) SendsEmail() bool {
+	return k != NotificationWalkerComment
+}
+
 // NotificationPayload is the denormalized content of a notification.
 type NotificationPayload struct {
 	PetName       string             `json:"petName"`
@@ -74,9 +98,16 @@ type NotificationPayload struct {
 	AppliedOn   string `json:"appliedOn,omitempty"`
 	Place       string `json:"place,omitempty"`
 	VetName     string `json:"vetName,omitempty"`
+	// Access notices. VetName above is the vet's professional name.
+	Clinic   string `json:"clinic,omitempty"`
+	Decision string `json:"decision,omitempty"`
+	// Walker comments.
+	WalkerName string `json:"walkerName,omitempty"`
+	Comment    string `json:"comment,omitempty"`
 }
 
-// Notification is an in-app notice for a pet owner.
+// Notification is an in-app notice for a user: a pet owner, or a vet or
+// walker for access notices.
 type Notification struct {
 	ID        string
 	UserID    string
@@ -95,7 +126,8 @@ type Notification struct {
 type NotificationDraft struct {
 	UserID string
 	PetID  string
-	TagID  string
+	// TagID is empty for vaccine, access and walker comment notices.
+	TagID string
 	// VaccineID is set instead of TagID for vaccine reminders.
 	VaccineID string
 	Kind      NotificationKind

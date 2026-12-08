@@ -60,7 +60,8 @@ func (s *AccessService) WithClock(now func() time.Time) *AccessService {
 }
 
 func (s *AccessService) RequestByTag(ctx context.Context, vetID, tagCode string) error {
-	if err := s.requireVerifiedVet(ctx, vetID); err != nil {
+	vet, err := s.requireVerifiedVet(ctx, vetID)
+	if err != nil {
 		return err
 	}
 	code, ok := domain.NormalizeTagCode(tagCode)
@@ -85,7 +86,7 @@ func (s *AccessService) RequestByTag(ctx context.Context, vetID, tagCode string)
 	if cooling {
 		return domain.ErrAccessCooldown
 	}
-	return s.request(ctx, vetID, pet.ID)
+	return s.request(ctx, vet, pet)
 }
 
 // RequestByChip opens one request per pet with the chip (at most
@@ -94,7 +95,8 @@ func (s *AccessService) RequestByTag(ctx context.Context, vetID, tagCode string)
 // the last 30 days are skipped silently instead of answering ErrAccessCooldown.
 // Only the requester (verified vet) and the chip format can make it fail.
 func (s *AccessService) RequestByChip(ctx context.Context, vetID, chip string) error {
-	if err := s.requireVerifiedVet(ctx, vetID); err != nil {
+	vet, err := s.requireVerifiedVet(ctx, vetID)
+	if err != nil {
 		return err
 	}
 	normalized, ok := domain.NormalizeChipQuery(chip)
@@ -117,7 +119,7 @@ func (s *AccessService) RequestByChip(ctx context.Context, vetID, chip string) e
 			continue
 		}
 		// A pet deleted since the lookup is simply skipped.
-		if err := s.request(ctx, vetID, pet.ID); err != nil && !errors.Is(err, domain.ErrNotFound) {
+		if err := s.request(ctx, vet, pet); err != nil && !errors.Is(err, domain.ErrNotFound) {
 			return err
 		}
 	}
@@ -138,7 +140,12 @@ func (s *AccessService) InviteWalker(ctx context.Context, ownerID, petID, email 
 		return fmt.Errorf("find invited user: %w", err)
 	}
 	walkerID := existing.GetId()
-	if walkerID == "" {
+	// An existing walker gets a bell about the new access; a new account
+	// learns about it from its invitation email instead.
+	var notify ports.AccessNotice
+	if walkerID != "" {
+		notify = walkerInvitedNotice
+	} else {
 		if s.inviter == nil {
 			return domain.ErrInvitationsUnavailable
 		}
@@ -159,7 +166,7 @@ func (s *AccessService) InviteWalker(ctx context.Context, ownerID, petID, email 
 	if profile.AccountType != domain.AccountWalker {
 		return domain.ErrEmailOtherAccountType
 	}
-	granted, err := s.access.Grant(ctx, pet.ID, walkerID, domain.AccountWalker, s.now())
+	granted, err := s.access.Grant(ctx, pet.ID, walkerID, domain.AccountWalker, s.now(), notify)
 	if err != nil {
 		return err
 	}
@@ -192,7 +199,8 @@ func (s *AccessService) ListForPet(ctx context.Context, ownerID, petID string) (
 }
 
 // Decide returns domain.ErrVetSuspended when approving the request of a vet
-// whose verification was withdrawn (the store checks it atomically).
+// whose verification was withdrawn (the store checks it atomically). The vet
+// gets an access_decided notice (bell and email) with the decision.
 func (s *AccessService) Decide(ctx context.Context, ownerID, accessID string, approve bool) error {
 	if strings.TrimSpace(ownerID) == "" {
 		return domain.ErrForbidden
@@ -200,7 +208,7 @@ func (s *AccessService) Decide(ctx context.Context, ownerID, accessID string, ap
 	if !isPetID(accessID) {
 		return domain.ErrNotFound
 	}
-	decided, err := s.access.Decide(ctx, ownerID, accessID, approve, s.now())
+	decided, err := s.access.Decide(ctx, ownerID, accessID, approve, s.now(), decisionNotice)
 	if err != nil {
 		return err
 	}
@@ -227,30 +235,64 @@ func (s *AccessService) Revoke(ctx context.Context, ownerID, accessID string) er
 	return nil
 }
 
-// request opens (or finds) the vet's request for the pet and audits a pending one.
-func (s *AccessService) request(ctx context.Context, vetID, petID string) error {
-	row, err := s.access.CreateRequest(ctx, petID, vetID, s.now())
+// request opens (or finds) the vet's request for the pet and audits a pending
+// one. A new request notifies the pet's owner (bell and email) with the vet's
+// name and clinic, so the owner can judge it (spec 12.2).
+func (s *AccessService) request(ctx context.Context, vet domain.Profile, pet domain.Pet) error {
+	notify := func(created domain.PetAccess, petName string) *domain.NotificationDraft {
+		return &domain.NotificationDraft{
+			UserID: pet.OwnerID, PetID: created.PetID, Kind: domain.NotificationAccessRequested, Email: true,
+			Payload: domain.NotificationPayload{PetName: petName, VetName: vet.ProfessionalName, Clinic: vet.Clinic},
+		}
+	}
+	row, err := s.access.CreateRequest(ctx, pet.ID, vet.UserID, s.now(), notify)
 	if err != nil {
 		return err
 	}
 	if row.Status == domain.AccessPending {
-		s.audit.AccessChange(ctx, "access_request", vetID, row.ID)
+		s.audit.AccessChange(ctx, "access_request", vet.UserID, row.ID)
 	}
 	return nil
 }
 
-func (s *AccessService) requireVerifiedVet(ctx context.Context, userID string) error {
+// decisionNotice tells the vet the owner's answer (bell and email). A
+// rejection does not name the pet: the vet got no access to it, and a chip
+// request must not reveal which pet the chip belongs to.
+func decisionNotice(decided domain.PetAccess, petName string) *domain.NotificationDraft {
+	if decided.Kind != domain.AccountVet {
+		return nil
+	}
+	draft := &domain.NotificationDraft{
+		UserID: decided.UserID, PetID: decided.PetID, Kind: domain.NotificationAccessDecided, Email: true,
+		Payload: domain.NotificationPayload{Decision: domain.AccessDecisionRejected},
+	}
+	if decided.Status == domain.AccessActive {
+		draft.Payload = domain.NotificationPayload{PetName: petName, Decision: domain.AccessDecisionApproved}
+	}
+	return draft
+}
+
+// walkerInvitedNotice tells an existing walker that an owner shared a pet
+// (bell only).
+func walkerInvitedNotice(granted domain.PetAccess, petName string) *domain.NotificationDraft {
+	return &domain.NotificationDraft{
+		UserID: granted.UserID, PetID: granted.PetID, Kind: domain.NotificationAccessDecided,
+		Payload: domain.NotificationPayload{PetName: petName, Decision: domain.AccessDecisionInvited},
+	}
+}
+
+func (s *AccessService) requireVerifiedVet(ctx context.Context, userID string) (domain.Profile, error) {
 	if strings.TrimSpace(userID) == "" {
-		return domain.ErrForbidden
+		return domain.Profile{}, domain.ErrForbidden
 	}
 	profile, err := s.access.GetProfile(ctx, userID)
 	if err != nil {
-		return fmt.Errorf("get requester profile: %w", err)
+		return domain.Profile{}, fmt.Errorf("get requester profile: %w", err)
 	}
 	if !profile.IsVerifiedVet() {
-		return domain.ErrVetNotVerified
+		return domain.Profile{}, domain.ErrVetNotVerified
 	}
-	return nil
+	return profile, nil
 }
 
 func (s *AccessService) inCooldown(ctx context.Context, vetID, petID string) (bool, error) {

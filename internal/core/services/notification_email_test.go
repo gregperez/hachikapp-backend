@@ -274,3 +274,98 @@ func TestRenderVaccineEmailOmitsLastDoseWithoutAppliedOn(t *testing.T) {
 		t.Fatalf("unexpected last dose line: %s", m.Text)
 	}
 }
+
+func accessDelivery(kind domain.NotificationKind, p domain.NotificationPayload) domain.Delivery {
+	return domain.Delivery{
+		ID: "d1", ToEmail: "to@example.com", OwnerName: "Ana María Pérez",
+		Notification: domain.Notification{ID: "n1", PetID: "pet-9", Kind: kind, Payload: p},
+	}
+}
+
+func TestAccessRequestedEmail_ShowsVetAndClinic(t *testing.T) {
+	d := accessDelivery(domain.NotificationAccessRequested, domain.NotificationPayload{
+		PetName: "Luna", VetName: "Dra. Vera <Soto>", Clinic: "Clínica Sur",
+	})
+	m := RenderNotificationEmail(d, "https://app.hachikapp.cl", nil)
+
+	if m.To != "to@example.com" {
+		t.Fatalf("To = %q", m.To)
+	}
+	if m.Subject != "Luna: Dra. Vera <Soto> pide acceso a su ficha" {
+		t.Fatalf("Subject = %q", m.Subject)
+	}
+	link := "https://app.hachikapp.cl/dashboard/pets/pet-9#accesos"
+	for name, body := range map[string]string{"text": m.Text, "html": m.HTML} {
+		for _, want := range []string{"Hola Ana:", "Luna", "Clínica Sur", "aprobar o rechazar", link, "Revisar solicitud"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s lacks %q:\n%s", name, want, body)
+			}
+		}
+		for _, unwanted := range []string{"escaneó", "Fue el", "vacuna"} {
+			if strings.Contains(body, unwanted) {
+				t.Errorf("%s has %q:\n%s", name, unwanted, body)
+			}
+		}
+	}
+	if !strings.Contains(m.Text, "Dra. Vera <Soto>") {
+		t.Errorf("text lacks the vet name:\n%s", m.Text)
+	}
+	if !strings.Contains(m.HTML, "Dra. Vera &lt;Soto&gt;") || strings.Contains(m.HTML, "<Soto>") {
+		t.Errorf("html must escape the vet name:\n%s", m.HTML)
+	}
+}
+
+func TestAccessRequestedEmail_WithoutClinic(t *testing.T) {
+	d := accessDelivery(domain.NotificationAccessRequested, domain.NotificationPayload{PetName: "Luna", VetName: "Dr. Leo"})
+	m := RenderNotificationEmail(d, "https://app.hachikapp.cl", nil)
+	if strings.Contains(m.Text, " de .") || strings.Contains(m.Text, "()") || !strings.Contains(m.Text, "Dr. Leo pidió acceso") {
+		t.Fatalf("text = %s", m.Text)
+	}
+}
+
+func TestAccessDecidedEmail_ToVet(t *testing.T) {
+	approved := RenderNotificationEmail(accessDelivery(domain.NotificationAccessDecided, domain.NotificationPayload{
+		PetName: "Luna", Decision: domain.AccessDecisionApproved,
+	}), "https://app.hachikapp.cl", nil)
+	if approved.Subject != "Aprobaron tu acceso a la ficha de Luna" {
+		t.Fatalf("approved subject = %q", approved.Subject)
+	}
+	for name, body := range map[string]string{"text": approved.Text, "html": approved.HTML} {
+		for _, want := range []string{"Hola Ana:", "aprobó tu solicitud de acceso a la ficha de Luna", "https://app.hachikapp.cl/dashboard"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("approved %s lacks %q:\n%s", name, want, body)
+			}
+		}
+	}
+
+	// A rejection names no pet: the vet learns nothing about a pet it got no access to.
+	rejected := RenderNotificationEmail(accessDelivery(domain.NotificationAccessDecided, domain.NotificationPayload{
+		Decision: domain.AccessDecisionRejected,
+	}), "https://app.hachikapp.cl", nil)
+	if rejected.Subject != "Respondieron tu solicitud de acceso" {
+		t.Fatalf("rejected subject = %q", rejected.Subject)
+	}
+	for name, body := range map[string]string{"text": rejected.Text, "html": rejected.HTML} {
+		if !strings.Contains(body, "rechazó tu solicitud de acceso") || !strings.Contains(body, "https://app.hachikapp.cl/dashboard") {
+			t.Errorf("rejected %s:\n%s", name, body)
+		}
+		if strings.Contains(body, "/pets/") {
+			t.Errorf("rejected %s links a pet:\n%s", name, body)
+		}
+	}
+}
+
+func TestNotificationKindsSendingEmail(t *testing.T) {
+	for _, k := range []domain.NotificationKind{
+		domain.NotificationTagScanned, domain.NotificationLocationShared, domain.NotificationFinderMessage,
+		domain.NotificationPhoneRevealed, domain.NotificationVaccineDueSoon, domain.NotificationVaccineDue,
+		domain.NotificationVaccineOverdue, domain.NotificationAccessRequested, domain.NotificationAccessDecided,
+	} {
+		if !k.SendsEmail() {
+			t.Errorf("%s must send email", k)
+		}
+	}
+	if domain.NotificationWalkerComment.SendsEmail() {
+		t.Error("walker_comment must be bell only")
+	}
+}

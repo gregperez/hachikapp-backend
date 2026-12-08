@@ -19,18 +19,25 @@ type AccessPort interface {
 	// already has a pending or active access, that access is returned instead
 	// (no duplicate). The cooldown after a rejection is the caller's job
 	// (see LastRejection). domain.ErrNotFound when the pet does not exist.
-	CreateRequest(ctx context.Context, petID, vetID string, now time.Time) (domain.PetAccess, error)
+	// notify is called, and its notice stored in the same transaction, only
+	// when a new request was created.
+	CreateRequest(ctx context.Context, petID, vetID string, now time.Time, notify AccessNotice) (domain.PetAccess, error)
 	// FindPetsByChip returns every pet, of any owner, whose chip equals chip.
 	// chip must already be normalized (digits only, as pets store it).
 	FindPetsByChip(ctx context.Context, chip string) ([]domain.Pet, error)
 	// Grant gives kind access to userID on the pet, active at once (owner
 	// invitation). An already open access of the same kind becomes active, not
 	// duplicated; an open access of another kind is returned unchanged.
-	Grant(ctx context.Context, petID, userID string, kind domain.AccountType, now time.Time) (domain.PetAccess, error)
+	// notify is called, and its notice stored in the same transaction, only
+	// when the call made an access active (not when it already was, nor for
+	// an access of another kind).
+	Grant(ctx context.Context, petID, userID string, kind domain.AccountType, now time.Time, notify AccessNotice) (domain.PetAccess, error)
 	// Decide approves or rejects a pending access of a pet owned by ownerID.
 	// Approving the request of a vet that is not verified returns
 	// domain.ErrVetSuspended and changes nothing; rejecting it is allowed.
-	Decide(ctx context.Context, ownerID, accessID string, approve bool, now time.Time) (domain.PetAccess, error)
+	// notify is called with the decided access, and its notice stored in the
+	// same transaction, when the decision applied.
+	Decide(ctx context.Context, ownerID, accessID string, approve bool, now time.Time, notify AccessNotice) (domain.PetAccess, error)
 	// Revoke ends an active access of a pet owned by ownerID.
 	Revoke(ctx context.Context, ownerID, accessID string, now time.Time) (domain.PetAccess, error)
 	// ListForPet returns the pending and active accesses of a pet owned by ownerID.
@@ -43,6 +50,11 @@ type AccessPort interface {
 	// LastRejection returns when the vet's latest request for the pet was rejected.
 	LastRejection(ctx context.Context, vetID, petID string) (time.Time, bool, error)
 }
+
+// AccessNotice builds the notification stored with an access change, in the
+// same transaction. It gets the changed access and its pet's name and returns
+// nil for no notification. A nil AccessNotice stores none.
+type AccessNotice func(changed domain.PetAccess, petName string) *domain.NotificationDraft
 
 // WalkerInviter makes sure a walker account exists for an email that has no
 // account yet, and sends it the invitation to set its password.

@@ -35,6 +35,24 @@ type memPetAccess struct {
 	rows       []domain.PetAccess
 	rejections map[string]time.Time
 	seq        int
+	// notices are the drafts the store would have stored with each change.
+	notices []domain.NotificationDraft
+}
+
+// notice records notify's draft like the store does, inside the change.
+func (m *memPetAccess) notice(notify ports.AccessNotice, changed domain.PetAccess) {
+	if notify == nil {
+		return
+	}
+	if d := notify(changed, m.pets[changed.PetID].Name); d != nil {
+		m.notices = append(m.notices, *d)
+	}
+}
+
+func (m *memPetAccess) drafts() []domain.NotificationDraft {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]domain.NotificationDraft(nil), m.notices...)
 }
 
 func newMemPetAccess() *memPetAccess {
@@ -84,7 +102,7 @@ func (m *memPetAccess) insert(petID, userID string, kind domain.AccountType, sta
 	return row
 }
 
-func (m *memPetAccess) CreateRequest(_ context.Context, petID, vetID string, now time.Time) (domain.PetAccess, error) {
+func (m *memPetAccess) CreateRequest(_ context.Context, petID, vetID string, now time.Time, notify ports.AccessNotice) (domain.PetAccess, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.pets[petID]; !ok {
@@ -93,7 +111,9 @@ func (m *memPetAccess) CreateRequest(_ context.Context, petID, vetID string, now
 	if i := m.open(petID, vetID); i >= 0 {
 		return m.rows[i], nil
 	}
-	return m.insert(petID, vetID, domain.AccountVet, domain.AccessPending, now), nil
+	row := m.insert(petID, vetID, domain.AccountVet, domain.AccessPending, now)
+	m.notice(notify, row)
+	return row, nil
 }
 
 func (m *memPetAccess) FindPetsByChip(_ context.Context, chip string) ([]domain.Pet, error) {
@@ -108,20 +128,23 @@ func (m *memPetAccess) FindPetsByChip(_ context.Context, chip string) ([]domain.
 	return out, nil
 }
 
-func (m *memPetAccess) Grant(_ context.Context, petID, userID string, kind domain.AccountType, now time.Time) (domain.PetAccess, error) {
+func (m *memPetAccess) Grant(_ context.Context, petID, userID string, kind domain.AccountType, now time.Time, notify ports.AccessNotice) (domain.PetAccess, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.pets[petID]; !ok {
 		return domain.PetAccess{}, domain.ErrNotFound
 	}
 	if i := m.open(petID, userID); i >= 0 {
-		if m.rows[i].Kind != kind {
+		if m.rows[i].Kind != kind || m.rows[i].Status == domain.AccessActive {
 			return m.rows[i], nil
 		}
 		m.rows[i].Status = domain.AccessActive
+		m.notice(notify, m.rows[i])
 		return m.rows[i], nil
 	}
-	return m.insert(petID, userID, kind, domain.AccessActive, now), nil
+	row := m.insert(petID, userID, kind, domain.AccessActive, now)
+	m.notice(notify, row)
+	return row, nil
 }
 
 func (m *memPetAccess) owned(ownerID, accessID string) int {
@@ -133,7 +156,7 @@ func (m *memPetAccess) owned(ownerID, accessID string) int {
 	return -1
 }
 
-func (m *memPetAccess) Decide(_ context.Context, ownerID, accessID string, approve bool, now time.Time) (domain.PetAccess, error) {
+func (m *memPetAccess) Decide(_ context.Context, ownerID, accessID string, approve bool, now time.Time, notify ports.AccessNotice) (domain.PetAccess, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	i := m.owned(ownerID, accessID)
@@ -151,6 +174,7 @@ func (m *memPetAccess) Decide(_ context.Context, ownerID, accessID string, appro
 		m.rows[i].Status = domain.AccessRejected
 		m.rejections[m.rows[i].UserID+"/"+m.rows[i].PetID] = now
 	}
+	m.notice(notify, m.rows[i])
 	return m.rows[i], nil
 }
 

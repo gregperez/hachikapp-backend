@@ -11,6 +11,7 @@ import (
 	"github.com/gregperez/hachikapp-backend/internal/core/domain"
 	"github.com/gregperez/hachikapp-backend/internal/core/ports"
 	"github.com/gregperez/hachikapp-backend/internal/infra/config/database"
+	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/notifystore"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/petstore"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -71,14 +72,27 @@ ON CONFLICT (user_id) DO UPDATE SET
 	return s.GetProfile(ctx, p.UserID)
 }
 
-func (s *Store) CreateRequest(ctx context.Context, petID, vetID string, now time.Time) (domain.PetAccess, error) {
-	// The no-op update makes RETURNING yield the existing open access.
-	a, err := scanAccess(s.db.QueryRow(ctx, `INSERT INTO public.pet_access (pet_id, user_id, kind, status, requested_at)
+func (s *Store) CreateRequest(ctx context.Context, petID, vetID string, now time.Time, notify ports.AccessNotice) (domain.PetAccess, error) {
+	var a domain.PetAccess
+	err := s.inTx(ctx, "create access request", func(tx database.Transaction) error {
+		// The no-op update makes RETURNING yield the existing open access;
+		// xmax = 0 only for a row this statement inserted.
+		var created bool
+		var err error
+		a, err = scanAccess(tx.QueryRow(ctx, `INSERT INTO public.pet_access (pet_id, user_id, kind, status, requested_at)
 VALUES ($1::uuid, $2::uuid, 'vet', 'pending', $3)
 ON CONFLICT (pet_id, user_id) WHERE status IN ('pending', 'active')
-DO UPDATE SET status = public.pet_access.status `+returningAccess, petID, vetID, now))
+DO UPDATE SET status = public.pet_access.status `+returningAccess+`, (xmax = 0)`, petID, vetID, now), &created)
+		if err != nil {
+			return mapErr("create access request", err)
+		}
+		if !created {
+			return nil
+		}
+		return s.notice(ctx, tx, notify, a, now)
+	})
 	if err != nil {
-		return domain.PetAccess{}, mapErr("create access request", err)
+		return domain.PetAccess{}, err
 	}
 	return a, nil
 }
@@ -95,9 +109,17 @@ FROM public.pets WHERE chip_number = $1 ORDER BY created_at, id`, chip)
 // Grant inserts an active row or activates the open row of the same kind. An
 // open row of another kind is returned unchanged: the conflict update only
 // applies to the same kind, and the fallback SELECT reads the statement's
-// snapshot, where the conflicting row is visible.
-func (s *Store) Grant(ctx context.Context, petID, userID string, kind domain.AccountType, now time.Time) (domain.PetAccess, error) {
-	a, err := scanAccess(s.db.QueryRow(ctx, `WITH up AS (
+// snapshot, where the conflicting row is visible. The prev CTE reads that same
+// snapshot, so "activated" is false when the row already was active.
+func (s *Store) Grant(ctx context.Context, petID, userID string, kind domain.AccountType, now time.Time, notify ports.AccessNotice) (domain.PetAccess, error) {
+	var a domain.PetAccess
+	err := s.inTx(ctx, "grant access", func(tx database.Transaction) error {
+		var activated bool
+		var err error
+		a, err = scanAccess(tx.QueryRow(ctx, `WITH prev AS (
+SELECT status FROM public.pet_access
+WHERE pet_id = $1::uuid AND user_id = $2::uuid AND status IN ('pending', 'active')
+), up AS (
 INSERT INTO public.pet_access AS a (pet_id, user_id, kind, status, requested_at, decided_at)
 VALUES ($1::uuid, $2::uuid, $3, 'active', $4, $4)
 ON CONFLICT (pet_id, user_id) WHERE status IN ('pending', 'active')
@@ -105,15 +127,23 @@ DO UPDATE SET status = 'active', decided_at = COALESCE(a.decided_at, EXCLUDED.de
 WHERE a.kind = EXCLUDED.kind
 RETURNING `+accessColumns+`
 )
-SELECT * FROM up
+SELECT up.*, NOT EXISTS (SELECT 1 FROM prev WHERE prev.status = 'active') FROM up
 UNION ALL
-SELECT `+accessColumns+` FROM public.pet_access a
+SELECT `+accessColumns+`, false FROM public.pet_access a
 WHERE a.pet_id = $1::uuid AND a.user_id = $2::uuid AND a.status IN ('pending', 'active')
   AND NOT EXISTS (SELECT 1 FROM up)
 LIMIT 1`,
-		petID, userID, string(kind), now))
+			petID, userID, string(kind), now), &activated)
+		if err != nil {
+			return mapErr("grant access", err)
+		}
+		if !activated {
+			return nil
+		}
+		return s.notice(ctx, tx, notify, a, now)
+	})
 	if err != nil {
-		return domain.PetAccess{}, mapErr("grant access", err)
+		return domain.PetAccess{}, err
 	}
 	return a, nil
 }
@@ -122,36 +152,44 @@ LIMIT 1`,
 // approval only applies when the requester is not a vet or is a verified vet,
 // checked in the same UPDATE; a pending request of a suspended vet answers
 // domain.ErrVetSuspended on approve (rejecting it is allowed).
-func (s *Store) Decide(ctx context.Context, ownerID, accessID string, approve bool, now time.Time) (domain.PetAccess, error) {
+func (s *Store) Decide(ctx context.Context, ownerID, accessID string, approve bool, now time.Time, notify ports.AccessNotice) (domain.PetAccess, error) {
 	status := domain.AccessRejected
 	if approve {
 		status = domain.AccessActive
 	}
-	a, err := scanAccess(s.db.QueryRow(ctx, `UPDATE public.pet_access a SET status = $3, decided_at = $4
+	var a domain.PetAccess
+	err := s.inTx(ctx, "decide access", func(tx database.Transaction) error {
+		var err error
+		a, err = scanAccess(tx.QueryRow(ctx, `UPDATE public.pet_access a SET status = $3, decided_at = $4
 FROM public.pets p
 WHERE a.id = $1::uuid AND p.id = a.pet_id AND p.owner_id = $2::uuid AND a.status = 'pending'
   AND (NOT $5 OR a.kind <> 'vet' OR EXISTS (
     SELECT 1 FROM public.user_profiles up
     WHERE up.user_id = a.user_id AND up.account_type = 'vet' AND up.verified_at IS NOT NULL))
 RETURNING `+accessColumns, accessID, ownerID, string(status), now, approve))
-	if err == nil {
-		return a, nil
-	}
-	if !approve || !errors.Is(err, pgx.ErrNoRows) {
-		return domain.PetAccess{}, mapErr("decide access", err)
-	}
-	// Nothing was approved; tell a suspended vet's pending request apart from a
-	// missing or foreign one.
-	var pending bool
-	if qerr := s.db.QueryRow(ctx, `SELECT EXISTS (
+		if err == nil {
+			return s.notice(ctx, tx, notify, a, now)
+		}
+		if !approve || !errors.Is(err, pgx.ErrNoRows) {
+			return mapErr("decide access", err)
+		}
+		// Nothing was approved; tell a suspended vet's pending request apart
+		// from a missing or foreign one.
+		var pending bool
+		if qerr := tx.QueryRow(ctx, `SELECT EXISTS (
 SELECT 1 FROM public.pet_access a JOIN public.pets p ON p.id = a.pet_id
 WHERE a.id = $1::uuid AND p.owner_id = $2::uuid AND a.status = 'pending')`, accessID, ownerID).Scan(&pending); qerr != nil {
-		return domain.PetAccess{}, mapErr("decide access", qerr)
+			return mapErr("decide access", qerr)
+		}
+		if pending {
+			return domain.ErrVetSuspended
+		}
+		return domain.ErrNotFound
+	})
+	if err != nil {
+		return domain.PetAccess{}, err
 	}
-	if pending {
-		return domain.PetAccess{}, domain.ErrVetSuspended
-	}
-	return domain.PetAccess{}, domain.ErrNotFound
+	return a, nil
 }
 
 func (s *Store) Revoke(ctx context.Context, ownerID, accessID string, now time.Time) (domain.PetAccess, error) {
@@ -239,6 +277,46 @@ WHERE user_id = $1::uuid AND pet_id = $2::uuid AND status = 'rejected'`, vetID, 
 	return at.UTC(), true, nil
 }
 
+// notice stores notify's notification for the changed access inside tx.
+func (s *Store) notice(ctx context.Context, tx database.Transaction, notify ports.AccessNotice, changed domain.PetAccess, now time.Time) error {
+	if notify == nil {
+		return nil
+	}
+	var petName string
+	if err := tx.QueryRow(ctx, `SELECT name FROM public.pets WHERE id = $1::uuid`, changed.PetID).Scan(&petName); err != nil {
+		return mapErr("read pet for notice", err)
+	}
+	draft := notify(changed, petName)
+	if draft == nil {
+		return nil
+	}
+	if err := notifystore.InsertEvent(ctx, tx, *draft, "", "", now); err != nil {
+		return fmt.Errorf("notify access change: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) inTx(ctx context.Context, what string, fn func(tx database.Transaction) error) error {
+	tx, err := s.db.BeginTx(ctx)
+	if err != nil {
+		return fmt.Errorf("begin %s: %w", what, err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+		}
+	}()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit %s: %w", what, err)
+	}
+	committed = true
+	return nil
+}
+
 func collectPets(rows pgx.Rows, op string) ([]domain.Pet, error) {
 	defer rows.Close()
 	pets := make([]domain.Pet, 0)
@@ -273,12 +351,14 @@ func mapErr(op string, err error) error {
 	return fmt.Errorf("%s: %w", op, err)
 }
 
-func scanAccess(row pgx.Row) (domain.PetAccess, error) {
+// scanAccess reads the access columns, then any extra columns into extra.
+func scanAccess(row pgx.Row, extra ...any) (domain.PetAccess, error) {
 	var (
 		a            domain.PetAccess
 		kind, status string
 	)
-	if err := row.Scan(&a.ID, &a.PetID, &a.UserID, &kind, &status, &a.RequestedAt, &a.DecidedAt, &a.RevokedAt); err != nil {
+	dest := append([]any{&a.ID, &a.PetID, &a.UserID, &kind, &status, &a.RequestedAt, &a.DecidedAt, &a.RevokedAt}, extra...)
+	if err := row.Scan(dest...); err != nil {
 		return domain.PetAccess{}, err
 	}
 	a.Kind = domain.AccountType(kind)

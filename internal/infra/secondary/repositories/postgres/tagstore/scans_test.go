@@ -555,3 +555,41 @@ FROM public.tag_scans WHERE id = $1::uuid`, id).Scan(&lat, &lng, &acc, &at); err
 		t.Fatal("recent delivery must remain")
 	}
 }
+
+// Access and walker comment notices have no tag; they follow the same 180-day
+// retention as scan notices.
+func TestPurgeTagData_RemovesTaglessNotices(t *testing.T) {
+	f := newScanFixture(t, "purge-tagless", "5CNP0031")
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	day := 24 * time.Hour
+	mk := func(kind domain.NotificationKind, age time.Duration) string {
+		t.Helper()
+		var id string
+		if err := f.pool.QueryRow(ctx, `INSERT INTO public.notifications (user_id, kind, pet_id, payload, created_at)
+VALUES ($1::uuid, $2, $3::uuid, '{"petName":"Luna"}'::jsonb, $4) RETURNING id::text`, f.owner, string(kind), f.petID, now.Add(-age)).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	oldRequest := mk(domain.NotificationAccessRequested, 181*day)
+	oldComment := mk(domain.NotificationWalkerComment, 181*day)
+	recent := mk(domain.NotificationAccessDecided, 179*day)
+
+	if _, _, _, err := f.store.PurgeTagData(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	count := func(id string) int {
+		var n int
+		if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM public.notifications WHERE id = $1::uuid`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if count(oldRequest) != 0 || count(oldComment) != 0 {
+		t.Fatal("181-day tagless notices must be deleted")
+	}
+	if count(recent) != 1 {
+		t.Fatal("179-day tagless notice must be kept")
+	}
+}

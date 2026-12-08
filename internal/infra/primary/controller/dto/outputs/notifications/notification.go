@@ -2,10 +2,12 @@ package notifications
 
 import "github.com/gregperez/hachikapp-backend/internal/core/domain"
 
-// NotificationResponse is one in-app notification of the owner.
+// NotificationResponse is one in-app notification of the user. Access and
+// walker comment notices have no tagId; their payload carries vetName, clinic,
+// decision (approved, rejected or invited), walkerName and comment as they apply.
 type NotificationResponse struct {
 	ID        string                     `json:"id" example:"9c2f3a1e-5b7d-4c8e-9a10-2b3c4d5e6f70"`
-	Kind      string                     `json:"kind" enums:"tag_scanned,location_shared,finder_message,phone_revealed,vaccine_due_soon,vaccine_due,vaccine_overdue" example:"tag_scanned"`
+	Kind      string                     `json:"kind" enums:"tag_scanned,location_shared,finder_message,phone_revealed,vaccine_due_soon,vaccine_due,vaccine_overdue,access_requested,access_decided,walker_comment" example:"tag_scanned"`
 	PetID     string                     `json:"petId"`
 	TagID     string                     `json:"tagId,omitempty"`
 	VaccineID string                     `json:"vaccineId,omitempty"`

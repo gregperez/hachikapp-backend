@@ -27,7 +27,9 @@ type emailView struct {
 	ButtonLabel  string
 	LocationLine string
 
-	Vaccine  bool
+	// Simple selects the short layout (Main, optional LastDose and Tip) used by
+	// vaccine reminders and access notices.
+	Simple   bool
 	Main     string
 	LastDose string
 	Tip      string
@@ -38,10 +40,10 @@ var emailTemplate = template.Must(template.New("email").Parse(`<!doctype html>
 <body style="margin:0;padding:24px 12px;background:#faf5e9;color:#2f3933;font-family:Helvetica,Arial,sans-serif;font-size:16px;line-height:1.5;">
 <div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:12px;padding:24px;">
 <p style="margin:0 0 12px;">{{.Greeting}}</p>
-{{if .Vaccine}}<p style="margin:0 0 12px;">{{.Main}}</p>
+{{if .Simple}}<p style="margin:0 0 12px;">{{.Main}}</p>
 {{if .LastDose}}<p style="margin:0 0 12px;color:#624536;">{{.LastDose}}</p>
-{{end}}<p style="margin:0 0 12px;">{{.Tip}}</p>
-{{else}}<p style="margin:0 0 12px;">{{.Intro}}</p>
+{{end}}{{if .Tip}}<p style="margin:0 0 12px;">{{.Tip}}</p>
+{{end}}{{else}}<p style="margin:0 0 12px;">{{.Intro}}</p>
 <p style="margin:0 0 12px;color:#624536;">Fue {{.When}}{{if .Device}}, desde {{.Device}}{{end}}.</p>
 {{if .HasLocation}}<p style="margin:0 0 12px;">{{.LocationLine}} <a href="{{.MapsURL}}" style="color:#385d50;">Ver en el mapa</a></p>
 {{end}}{{if .HasMessage}}<div style="margin:0 0 12px;padding:12px;background:#faf5e9;border-radius:8px;">
@@ -70,7 +72,8 @@ func deviceLabel(code string) string {
 	return ""
 }
 
-func emailSubject(kind domain.NotificationKind, pet, vaccine string) string {
+func emailSubject(kind domain.NotificationKind, p domain.NotificationPayload) string {
+	pet, vaccine, vet, decision := p.PetName, p.VaccineName, p.VetName, p.Decision
 	switch kind {
 	case domain.NotificationVaccineDueSoon:
 		return pet + ": en 7 días le toca la vacuna " + vaccine
@@ -84,6 +87,13 @@ func emailSubject(kind domain.NotificationKind, pet, vaccine string) string {
 		return pet + ": compartieron su ubicación"
 	case domain.NotificationPhoneRevealed:
 		return pet + ": alguien vio tu número"
+	case domain.NotificationAccessRequested:
+		return pet + ": " + vet + " pide acceso a su ficha"
+	case domain.NotificationAccessDecided:
+		if decision == domain.AccessDecisionRejected {
+			return "Respondieron tu solicitud de acceso"
+		}
+		return "Aprobaron tu acceso a la ficha de " + pet
 	default:
 		return "Alguien escaneó el Hachikapp Tag de " + pet
 	}
@@ -96,8 +106,11 @@ func RenderNotificationEmail(d domain.Delivery, baseURL string, loc *time.Locati
 		loc = time.UTC
 	}
 	p := d.Notification.Payload
-	if d.Notification.Kind.IsVaccine() {
+	switch {
+	case d.Notification.Kind.IsVaccine():
 		return renderVaccineEmail(d, baseURL)
+	case d.Notification.Kind == domain.NotificationAccessRequested, d.Notification.Kind == domain.NotificationAccessDecided:
+		return renderAccessEmail(d, baseURL)
 	}
 	v := emailView{
 		Greeting:    greetingFor(d.OwnerName),
@@ -145,7 +158,7 @@ func assembleEmail(d domain.Delivery, v emailView, text string) domain.Email {
 	p := d.Notification.Payload
 	return domain.Email{
 		To:      d.ToEmail,
-		Subject: emailSubject(d.Notification.Kind, p.PetName, p.VaccineName),
+		Subject: emailSubject(d.Notification.Kind, p),
 		Text:    text,
 		HTML:    renderHTML(emailTemplate, v, text),
 	}
@@ -245,17 +258,51 @@ func renderVaccineEmail(d domain.Delivery, baseURL string) domain.Email {
 	}
 	v := emailView{
 		Greeting:    greetingFor(d.OwnerName),
-		Vaccine:     true,
+		Simple:      true,
 		Main:        main,
 		LastDose:    last,
 		Tip:         "Recuerda agendar la hora con su veterinario.",
 		PetURL:      baseURL + "/dashboard/pets/" + d.Notification.PetID + "#vacunas",
 		ButtonLabel: "Ver vacunas",
 	}
+	return assembleEmail(d, v, renderSimpleText(v))
+}
+
+// renderAccessEmail tells an owner about a vet's request (with the vet's name
+// and clinic, so the owner can judge it, spec 12.2) or a vet about the owner's
+// answer. A rejection names no pet: the vet got no access to it.
+func renderAccessEmail(d domain.Delivery, baseURL string) domain.Email {
+	p := d.Notification.Payload
+	v := emailView{Greeting: greetingFor(d.OwnerName), Simple: true}
+	if d.Notification.Kind == domain.NotificationAccessRequested {
+		who := p.VetName
+		if p.Clinic != "" {
+			who += " de " + p.Clinic
+		}
+		v.Main = fmt.Sprintf("%s pidió acceso a la ficha de %s.", who, p.PetName)
+		v.Tip = "Desde la ficha puedes aprobar o rechazar la solicitud. Si no conoces a este veterinario, recházala."
+		v.PetURL = baseURL + "/dashboard/pets/" + d.Notification.PetID + "#accesos"
+		v.ButtonLabel = "Revisar solicitud"
+		return assembleEmail(d, v, renderSimpleText(v))
+	}
+	if p.Decision == domain.AccessDecisionRejected {
+		v.Main = "El dueño de la mascota rechazó tu solicitud de acceso."
+	} else {
+		v.Main = fmt.Sprintf("Su dueño aprobó tu solicitud de acceso a la ficha de %s.", p.PetName)
+		v.Tip = "Ya la encuentras en Mis pacientes."
+	}
+	v.PetURL = baseURL + "/dashboard"
+	v.ButtonLabel = "Ir a Hachikapp"
+	return assembleEmail(d, v, renderSimpleText(v))
+}
+
+func renderSimpleText(v emailView) string {
 	text := v.Greeting + "\n\n" + v.Main + "\n\n"
 	if v.LastDose != "" {
 		text += v.LastDose + "\n\n"
 	}
-	text += v.Tip + "\n\n" + v.ButtonLabel + ": " + v.PetURL + "\n"
-	return assembleEmail(d, v, text)
+	if v.Tip != "" {
+		text += v.Tip + "\n\n"
+	}
+	return text + v.ButtonLabel + ": " + v.PetURL + "\n"
 }
