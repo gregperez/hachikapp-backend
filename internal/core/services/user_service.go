@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"fmt"
+	"strings"
+	"time"
 
 	authBaseDomain "github.com/WilsonSayago/authBase/v4/core/domain"
 	authBasePorts "github.com/WilsonSayago/authBase/v4/core/port"
@@ -16,6 +18,8 @@ type UserService struct {
 	validation     authBasePorts.ValidationPort
 	audit          ports.PrivilegeAuditor
 	passwords      domain.PasswordBlocklist
+	access         ports.AccessPort
+	now            func() time.Time
 }
 
 func GetUserServiceInstance(
@@ -46,7 +50,14 @@ func NewUserService(
 		validation:     validation,
 		audit:          audit,
 		passwords:      passwordBlocklist,
+		now:            time.Now,
 	}
+}
+
+// WithAccess enables account profiles (vet accounts and verification).
+func (s *UserService) WithAccess(access ports.AccessPort) *UserService {
+	s.access = access
+	return s
 }
 
 func (s *UserService) FindByID(ctx context.Context, id string) (domain.User, error) {
@@ -66,6 +77,26 @@ func (s *UserService) FindFullById(ctx context.Context, id string) (domain.User,
 }
 
 func (s *UserService) Create(ctx context.Context, user domain.User) error {
+	return s.CreateWithProfile(ctx, user, domain.Profile{AccountType: domain.AccountOwner})
+}
+
+func (s *UserService) CreateWithProfile(ctx context.Context, user domain.User, profile domain.Profile) error {
+	accountType := profile.AccountType
+	if accountType == "" {
+		accountType = domain.AccountOwner
+	}
+	name := strings.TrimSpace(profile.ProfessionalName)
+	clinic := strings.TrimSpace(profile.Clinic)
+	switch accountType {
+	case domain.AccountOwner:
+	case domain.AccountVet:
+		if name == "" || clinic == "" || s.access == nil {
+			return domain.ErrInvalidProfile
+		}
+	default:
+		// Walkers join only by owner invitation, never through the admin path.
+		return domain.ErrInvalidProfile
+	}
 	if err := domain.ValidatePasswordContext(
 		ctx,
 		user.PlainPassword(),
@@ -85,7 +116,66 @@ func (s *UserService) Create(ctx context.Context, user domain.User) error {
 			true,
 		),
 	}, user.PlainPassword())
-	return s.userRepository.Save(ctx, clean)
+	if err := s.userRepository.Save(ctx, clean); err != nil {
+		return err
+	}
+	if accountType != domain.AccountVet {
+		return nil
+	}
+	// Save does not return the new id and the profile lives in another table, so
+	// the account exists as an owner if this second step fails.
+	created, err := s.userRepository.FindByEmail(ctx, user.GetEmail())
+	if err != nil {
+		return err
+	}
+	if created.GetId() == "" {
+		return domain.ErrNotFound
+	}
+	verifiedAt := s.now().UTC()
+	_, err = s.access.UpsertProfile(ctx, domain.Profile{
+		UserID:           created.GetId(),
+		AccountType:      domain.AccountVet,
+		ProfessionalName: name,
+		Clinic:           clinic,
+		VerifiedAt:       &verifiedAt,
+	})
+	return err
+}
+
+func (s *UserService) ProfileOf(ctx context.Context, userID string) (domain.Profile, error) {
+	if s.access == nil {
+		return domain.Profile{UserID: userID, AccountType: domain.AccountOwner}, nil
+	}
+	return s.access.GetProfile(ctx, userID)
+}
+
+func (s *UserService) SetVerification(ctx context.Context, actorID, userID string, verified bool) error {
+	if s.access == nil {
+		return domain.ErrInvalidProfile
+	}
+	if _, err := s.userRepository.FindById(ctx, userID); err != nil {
+		return err
+	}
+	// Read-modify-write: UpsertProfile overwrites every column, so only
+	// VerifiedAt may differ from what is stored.
+	profile, err := s.access.GetProfile(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if profile.AccountType != domain.AccountVet {
+		return domain.ErrInvalidProfile
+	}
+	switch {
+	case verified && profile.VerifiedAt == nil:
+		now := s.now().UTC()
+		profile.VerifiedAt = &now
+	case !verified:
+		profile.VerifiedAt = nil
+	default:
+		return nil
+	}
+	_, err = s.access.UpsertProfile(ctx, profile)
+	return err
 }
 
 func (s *UserService) FindById(ctx context.Context, id string) (domain.User, error) {

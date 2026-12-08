@@ -62,6 +62,9 @@ type WalkerComment struct {
 }
 
 var (
+	// ErrInvalidProfile is returned when an account type or its professional data is not acceptable (maps to HTTP 422).
+	ErrInvalidProfile = errors.New("invalid account profile")
+
 	// ErrAccessCooldown is returned when a vet re-requests a pet within 30 days of a rejection.
 	ErrAccessCooldown = errors.New("access request cooldown active")
 

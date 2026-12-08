@@ -33,6 +33,7 @@ import (
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/passwordcheck"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/ratelimit"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories"
+	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/accessstore"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/auditstore"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/dao"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/notifystore"
@@ -187,7 +188,7 @@ func (a *Application) wire(opts Options) error {
 		return fmt.Errorf("authorization service: %w", err)
 	}
 	blocklist := passwordcheck.NewOffline(opts.Config.Auth.PasswordBlocklist)
-	userUseCase := services.NewUserService(users, validation, recorder, blocklist)
+	userUseCase := services.NewUserService(users, validation, recorder, blocklist).WithAccess(accessstore.New(a.DB))
 	sessionUseCase := services.NewSessionService(refreshStore)
 	auditUseCase := services.NewAuditService(auditStore)
 	settingsUseCase := services.NewSettingsService(settingsStore, recorder)

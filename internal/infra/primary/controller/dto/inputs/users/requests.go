@@ -6,6 +6,16 @@ type CreateUserRequest struct {
 	Name     string `json:"name" binding:"required"`
 	Email    string `json:"email" binding:"required,email"`
 	Password string `json:"password" binding:"required"`
+	// AccountType is owner (default) or vet; walkers join only by invitation.
+	AccountType      string `json:"accountType" binding:"omitempty,oneof=owner vet"`
+	ProfessionalName string `json:"professionalName" binding:"required_if=AccountType vet,max=120"`
+	Clinic           string `json:"clinic" binding:"required_if=AccountType vet,max=120"`
+}
+
+// SetVerificationRequest verifies or unverifies a vet account.
+// Verified is a pointer so omitted fields fail validation instead of defaulting to false.
+type SetVerificationRequest struct {
+	Verified *bool `json:"verified" binding:"required"`
 }
 
 // UpdateOwnProfileRequest allows a user to edit their own non-privileged fields.
