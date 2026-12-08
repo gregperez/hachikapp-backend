@@ -1,0 +1,114 @@
+package mailer
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/gregperez/hachikapp-backend/internal/core/domain"
+	"github.com/gregperez/hachikapp-backend/internal/core/ports"
+)
+
+// ErrAsyncClosed is returned by Async.Send after Close.
+var ErrAsyncClosed = errors.New("async mailer is closed")
+
+// Async sends email in the background so the caller answers in the same
+// time whether or not an email goes out. Send queues the email and returns;
+// a fixed pool of workers hands it to the inner mailer with a context
+// detached from the request (its values are kept) and bounded by a timeout.
+// When the bounded queue is full the email is dropped and logged. Logs never
+// carry the recipient, the body or the error text (mail server replies echo
+// the recipient), only the error class.
+type Async struct {
+	inner   ports.Mailer
+	logger  *slog.Logger
+	timeout time.Duration
+	queue   chan asyncJob
+
+	mu      sync.RWMutex
+	closed  bool
+	workers sync.WaitGroup
+	done    chan struct{}
+}
+
+type asyncJob struct {
+	ctx   context.Context
+	email domain.Email
+}
+
+var _ ports.Mailer = (*Async)(nil)
+
+// NewAsync starts workers (at least 1) draining a queue of size queue (at
+// least 1). Each send to inner is bounded by timeout. A nil logger discards.
+// Call Close on shutdown to stop accepting email and drain the queue.
+func NewAsync(inner ports.Mailer, logger *slog.Logger, queue, workers int, timeout time.Duration) *Async {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	a := &Async{
+		inner:   inner,
+		logger:  logger,
+		timeout: timeout,
+		queue:   make(chan asyncJob, max(queue, 1)),
+		done:    make(chan struct{}),
+	}
+	for range max(workers, 1) {
+		a.workers.Add(1)
+		go a.work()
+	}
+	go func() {
+		a.workers.Wait()
+		close(a.done)
+	}()
+	return a
+}
+
+// Send queues email and returns at once. A full queue drops the email (logged)
+// and returns nil; after Close it returns ErrAsyncClosed.
+func (a *Async) Send(ctx context.Context, email domain.Email) error {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.closed {
+		return ErrAsyncClosed
+	}
+	select {
+	case a.queue <- asyncJob{ctx: context.WithoutCancel(ctx), email: email}:
+	default:
+		a.logger.WarnContext(ctx, "async email dropped: queue full")
+	}
+	return nil
+}
+
+// Close stops accepting email and waits until the queued emails are sent or
+// ctx is done (returning ctx.Err()). It can be called again to keep waiting.
+func (a *Async) Close(ctx context.Context) error {
+	a.mu.Lock()
+	if !a.closed {
+		a.closed = true
+		close(a.queue)
+	}
+	a.mu.Unlock()
+	select {
+	case <-a.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (a *Async) work() {
+	defer a.workers.Done()
+	for job := range a.queue {
+		a.send(job)
+	}
+}
+
+func (a *Async) send(job asyncJob) {
+	ctx, cancel := context.WithTimeout(job.ctx, a.timeout)
+	defer cancel()
+	if err := a.inner.Send(ctx, job.email); err != nil {
+		a.logger.WarnContext(ctx, "async email failed", "error_class", domain.ErrorClass(err))
+	}
+}
