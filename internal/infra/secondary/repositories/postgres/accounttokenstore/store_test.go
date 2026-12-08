@@ -377,6 +377,11 @@ func TestAccountTokenStore_StateOf(t *testing.T) {
 	if ok, err := s.ActivateVerified(ctx, walker, now); err != nil || !ok {
 		t.Fatalf("activate walker=%v err=%v", ok, err)
 	}
+	// A pending account an administrator reactivated by hand is no longer pending.
+	pendingActive := createOwner(t, s, pool, "acct-state-pending-on@example.test", "hash-state-on")
+	if _, err := pool.Exec(ctx, `UPDATE public.users SET active = true WHERE id = $1::uuid`, pendingActive); err != nil {
+		t.Fatal(err)
+	}
 	cases := []struct {
 		email string
 		want  ports.AccountState
@@ -385,6 +390,7 @@ func TestAccountTokenStore_StateOf(t *testing.T) {
 		{"acct-state-active@example.test", ports.AccountState{UserID: active, Exists: true, Active: true, Type: domain.AccountOwner}},
 		{"acct-state-off@EXAMPLE.test", ports.AccountState{UserID: deactivated, Exists: true, Type: domain.AccountOwner}},
 		{"acct-state-walker@example.test", ports.AccountState{UserID: walker, Exists: true, Active: true, Type: domain.AccountWalker}},
+		{"acct-state-pending-on@example.test", ports.AccountState{UserID: pendingActive, Exists: true, Active: true, Type: domain.AccountOwner}},
 		{"acct-state-missing@example.test", ports.AccountState{}},
 	}
 	for _, c := range cases {
@@ -392,5 +398,184 @@ func TestAccountTokenStore_StateOf(t *testing.T) {
 		if err != nil || got != c.want {
 			t.Fatalf("%s: StateOf=%+v err=%v, want %+v", c.email, got, err, c.want)
 		}
+	}
+}
+
+func TestAccountTokenStore_ClearPendingSignupBlocksOldVerifyLink(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	id := createOwner(t, s, pool, "acct-clear@example.test", "hash-clear-v")
+	if err := s.IssueToken(ctx, id, domain.TokenResetPassword, "hash-clear-r", now.Add(time.Hour), now); err != nil {
+		t.Fatal(err)
+	}
+	// An administrator deactivates the still pending account.
+	if err := s.ClearPendingSignup(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	a := load(t, pool, id)
+	if a.active || a.signupState != "" || a.openVerify != 0 || a.openReset != 0 {
+		t.Fatalf("account=%+v", a)
+	}
+	if _, _, err := s.VerifyEmail(ctx, "hash-clear-v", now); !errors.Is(err, domain.ErrAccountTokenInvalid) {
+		t.Fatalf("VerifyEmail err=%v", err)
+	}
+	if _, err := s.Consume(ctx, domain.TokenVerifyEmail, "hash-clear-v", now); !errors.Is(err, domain.ErrAccountTokenInvalid) {
+		t.Fatalf("Consume err=%v", err)
+	}
+	if ok, err := s.ActivateVerified(ctx, id, now); err != nil || ok {
+		t.Fatalf("ActivateVerified=%v err=%v", ok, err)
+	}
+	if a := load(t, pool, id); a.active {
+		t.Fatalf("reactivated: %+v", a)
+	}
+	// Idempotent.
+	if err := s.ClearPendingSignup(ctx, id); err != nil {
+		t.Fatalf("second clear err=%v", err)
+	}
+	st, err := s.StateOf(ctx, "acct-clear@example.test")
+	if err != nil || st != (ports.AccountState{UserID: id, Exists: true, Type: domain.AccountOwner}) {
+		t.Fatalf("StateOf=%+v err=%v", st, err)
+	}
+}
+
+func TestAccountTokenStore_ClearPendingSignupLeavesVerifiedAndProfilelessAlone(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	id := createOwner(t, s, pool, "acct-clear-verified@example.test", "hash-clear-verified")
+	if _, ok, err := s.VerifyEmail(ctx, "hash-clear-verified", now); err != nil || !ok {
+		t.Fatalf("VerifyEmail=%v err=%v", ok, err)
+	}
+	if err := s.ClearPendingSignup(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if a := load(t, pool, id); a.signupState != "verified" || !a.emailVerified || !a.active {
+		t.Fatalf("account=%+v", a)
+	}
+	other := existingUser(t, pool, "acct-clear-noprofile@example.test", true)
+	if err := s.ClearPendingSignup(ctx, other); err != nil {
+		t.Fatalf("no profile err=%v", err)
+	}
+	if err := s.ClearPendingSignup(ctx, "00000000-0000-0000-0000-000000000000"); err != nil {
+		t.Fatalf("missing user err=%v", err)
+	}
+}
+
+func TestAccountTokenStore_VerifyEmailActivatesOnce(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	id := createOwner(t, s, pool, "acct-verify@example.test", "hash-verify")
+	got, ok, err := s.VerifyEmail(ctx, "hash-verify", now)
+	if err != nil || !ok || got != id {
+		t.Fatalf("VerifyEmail=%q %v err=%v", got, ok, err)
+	}
+	a := load(t, pool, id)
+	if !a.active || a.signupState != "verified" || !a.emailVerified || a.openVerify != 0 {
+		t.Fatalf("account=%+v", a)
+	}
+	if _, _, err := s.VerifyEmail(ctx, "hash-verify", now); !errors.Is(err, domain.ErrAccountTokenInvalid) {
+		t.Fatalf("reuse err=%v", err)
+	}
+}
+
+func TestAccountTokenStore_VerifyEmailRejectsInvalidTokens(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	id := createOwner(t, s, pool, "acct-verify-bad@example.test", "hash-verify-bad")
+	if err := s.IssueToken(ctx, id, domain.TokenResetPassword, "hash-verify-bad-r", now.Add(time.Hour), now); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		hash string
+		at   time.Time
+	}{
+		{"expired", "hash-verify-bad", now.Add(verifyTTL)},
+		{"reset token", "hash-verify-bad-r", now},
+		{"unknown", "hash-verify-unknown", now},
+	}
+	for _, c := range cases {
+		if _, _, err := s.VerifyEmail(ctx, c.hash, c.at); !errors.Is(err, domain.ErrAccountTokenInvalid) {
+			t.Fatalf("%s err=%v", c.name, err)
+		}
+	}
+	if a := load(t, pool, id); a.active || a.signupState != "pending_email" || a.openVerify != 1 || a.openReset != 1 {
+		t.Fatalf("account=%+v", a)
+	}
+}
+
+func TestAccountTokenStore_VerifyEmailNeverActivatesNonPendingAccount(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	// A verify token issued to an admin-created, deactivated account.
+	id := existingUser(t, pool, "acct-verify-foreign@example.test", false)
+	if err := s.IssueToken(ctx, id, domain.TokenVerifyEmail, "hash-verify-foreign", now.Add(verifyTTL), now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.VerifyEmail(ctx, "hash-verify-foreign", now); !errors.Is(err, domain.ErrAccountTokenInvalid) {
+		t.Fatalf("err=%v", err)
+	}
+	if a := load(t, pool, id); a.active || a.signupState != "" || a.emailVerified {
+		t.Fatalf("account=%+v", a)
+	}
+}
+
+func TestAccountTokenStore_ConcurrentVerifyEmailSucceedsOnce(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	id := createOwner(t, s, pool, "acct-verify-race@example.test", "hash-verify-race")
+	var wg sync.WaitGroup
+	results := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, ok, err := s.VerifyEmail(ctx, "hash-verify-race", now)
+			if err == nil && !ok {
+				err = errors.New("verified without activation")
+			}
+			results <- err
+		}()
+	}
+	wg.Wait()
+	close(results)
+	ok := 0
+	for err := range results {
+		switch {
+		case err == nil:
+			ok++
+		case !errors.Is(err, domain.ErrAccountTokenInvalid):
+			t.Fatalf("unexpected err=%v", err)
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("%d verifies succeeded, want 1", ok)
+	}
+	if a := load(t, pool, id); !a.active || a.signupState != "verified" {
+		t.Fatalf("account=%+v", a)
+	}
+}
+
+func TestAccountTokenStore_ConcurrentIssueTokenLeavesOneOpen(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	id := createOwner(t, s, pool, "acct-issue-race@example.test", "hash-issue-race")
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- s.IssueToken(ctx, id, domain.TokenVerifyEmail, "hash-issue-race-"+string(rune('a'+i)), now.Add(verifyTTL), now)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a := load(t, pool, id); a.tokens != 9 || a.openVerify != 1 {
+		t.Fatalf("account=%+v", a)
 	}
 }

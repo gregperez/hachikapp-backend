@@ -136,6 +136,83 @@ WHERE user_id = $1::uuid AND signup_state = $4`,
 	return activated, nil
 }
 
+func (s *Store) VerifyEmail(ctx context.Context, tokenHash string, now time.Time) (string, bool, error) {
+	var userID string
+	err := s.inTx(ctx, "verify email", func(tx database.Transaction) error {
+		// Lock the user before the token row, in the same order as IssueToken
+		// and ClearPendingSignup, so they cannot deadlock.
+		err := tx.QueryRow(ctx, `SELECT user_id::text FROM public.account_tokens WHERE token_hash = $1`, tokenHash).Scan(&userID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.ErrAccountTokenInvalid
+		}
+		if err != nil {
+			return fmt.Errorf("find account token: %w", err)
+		}
+		if err := lockUser(ctx, tx, userID); err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				return domain.ErrAccountTokenInvalid
+			}
+			return err
+		}
+		used, err := tx.Exec(ctx, `UPDATE public.account_tokens SET used_at = $3
+WHERE token_hash = $1 AND purpose = $2 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $3`,
+			tokenHash, string(domain.TokenVerifyEmail), now)
+		if err != nil {
+			return fmt.Errorf("consume verify token: %w", err)
+		}
+		if used.RowsAffected() != 1 {
+			return domain.ErrAccountTokenInvalid
+		}
+		// Only an account still pending its email is activated. Otherwise the
+		// whole transaction, token use included, rolls back.
+		marked, err := tx.Exec(ctx, `UPDATE public.user_profiles SET signup_state = $2, email_verified_at = $3
+WHERE user_id = $1::uuid AND signup_state = $4`,
+			userID, string(domain.SignupVerified), now, string(domain.SignupPendingEmail))
+		if err != nil {
+			return fmt.Errorf("mark email verified: %w", err)
+		}
+		if marked.RowsAffected() != 1 {
+			return domain.ErrAccountTokenInvalid
+		}
+		if _, err := tx.Exec(ctx, `UPDATE public.users SET active = true WHERE id = $1::uuid`, userID); err != nil {
+			return fmt.Errorf("activate user: %w", err)
+		}
+		// Other verification links sent to this account stop working.
+		if _, err := tx.Exec(ctx, `UPDATE public.account_tokens SET revoked_at = $3
+WHERE user_id = $1::uuid AND purpose = $2 AND used_at IS NULL AND revoked_at IS NULL`,
+			userID, string(domain.TokenVerifyEmail), now); err != nil {
+			return fmt.Errorf("revoke verify tokens: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", false, err
+	}
+	return userID, true, nil
+}
+
+func (s *Store) ClearPendingSignup(ctx context.Context, userID string) error {
+	err := s.inTx(ctx, "clear pending signup", func(tx database.Transaction) error {
+		if err := lockUser(ctx, tx, userID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE public.user_profiles SET signup_state = NULL
+WHERE user_id = $1::uuid AND signup_state = $2`, userID, string(domain.SignupPendingEmail)); err != nil {
+			return fmt.Errorf("clear pending signup: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE public.account_tokens SET revoked_at = now()
+WHERE user_id = $1::uuid AND used_at IS NULL AND revoked_at IS NULL`, userID); err != nil {
+			return fmt.Errorf("revoke account tokens: %w", err)
+		}
+		return nil
+	})
+	if errors.Is(err, domain.ErrNotFound) {
+		// No such account: nothing to clear.
+		return nil
+	}
+	return err
+}
+
 func (s *Store) SetPassword(ctx context.Context, userID, passwordHash string) error {
 	tag, err := s.db.Exec(ctx, `UPDATE public.users SET password = $2 WHERE id = $1::uuid`, userID, passwordHash)
 	if isInvalidID(err) {
@@ -155,7 +232,7 @@ func (s *Store) StateOf(ctx context.Context, email string) (ports.AccountState, 
 	var kind string
 	// Legacy rows may differ only in case: prefer the exact match, then the oldest.
 	err := s.db.QueryRow(ctx, `SELECT u.id::text, coalesce(u.active, true),
-  coalesce(p.signup_state = $2, false), coalesce(p.account_type, $3)
+  coalesce(p.signup_state = $2 AND NOT coalesce(u.active, true), false), coalesce(p.account_type, $3)
 FROM public.users u LEFT JOIN public.user_profiles p ON p.user_id = u.id
 WHERE lower(u.email) = lower($1)
 ORDER BY (u.email = $1) DESC, u.created_at NULLS LAST, u.id

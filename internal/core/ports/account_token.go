@@ -14,7 +14,8 @@ type AccountState struct {
 	Exists bool
 	Active bool
 	// PendingEmail marks a self-registered account whose email is not
-	// verified yet.
+	// verified yet: signup state pending_email and not active. An account an
+	// administrator activated by hand is not pending.
 	PendingEmail bool
 	Type         domain.AccountType
 }
@@ -42,6 +43,21 @@ type AccountTokenPort interface {
 	// nothing, for any other account (an administrator-deactivated one stays
 	// deactivated).
 	ActivateVerified(ctx context.Context, userID string, now time.Time) (bool, error)
+	// VerifyEmail, in one transaction, consumes the verify_email token with
+	// tokenHash and activates its account (signup state verified, email
+	// verified at now), revoking the account's other verify links. It
+	// returns domain.ErrAccountTokenInvalid, changing nothing, when the token
+	// is unknown, used, revoked, expired at now or of another purpose, or
+	// the account is not pending its email verification (an administrator
+	// deactivated it, see ClearPendingSignup).
+	VerifyEmail(ctx context.Context, tokenHash string, now time.Time) (userID string, activated bool, err error)
+	// ClearPendingSignup is called when an administrator deactivates an
+	// account. In one transaction it drops a pending_email signup state (the
+	// account becomes an ordinary inactive one that no verify link
+	// activates) and revokes every open token of the account, of both
+	// purposes. It is idempotent and returns nil for a user without profile
+	// or a missing user.
+	ClearPendingSignup(ctx context.Context, userID string) error
 	// SetPassword stores passwordHash for userID; domain.ErrNotFound when the
 	// user does not exist.
 	SetPassword(ctx context.Context, userID, passwordHash string) error
