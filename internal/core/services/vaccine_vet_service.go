@@ -37,19 +37,23 @@ func (s *VaccineService) CreateAsVet(ctx context.Context, vetID, petID string, i
 	return s.vetView(ctx, created, vetID)
 }
 
+// UpdateAsVet changes the editable fields of a dose the vet signed. The vet
+// name, place and signature stay the copy taken when the dose was signed
+// (spec 5), even if the vet's profile changed since.
 func (s *VaccineService) UpdateAsVet(ctx context.Context, vetID, petID, id string, in domain.VaccineInput) (domain.VaccineView, error) {
-	pet, profile, err := s.ownSignedDose(ctx, vetID, petID, id)
+	pet, stored, err := s.ownSignedDose(ctx, vetID, petID, id)
 	if err != nil {
 		return domain.VaccineView{}, err
 	}
 	if in.Version <= 0 {
 		return domain.VaccineView{}, versionRequired()
 	}
-	v, err := s.buildSigned(pet.OwnerID, petID, vetID, profile, in)
+	in.VetName, in.Place = stored.VetName, stored.Place
+	v, err := s.build(pet.OwnerID, petID, in)
 	if err != nil {
 		return domain.VaccineView{}, err
 	}
-	v.ID = id
+	v.ID, v.RecordedBy, v.RecordedByLabel = id, vetID, stored.RecordedByLabel
 	updated, err := s.store.Update(ctx, v, in.Version, s.loc, s.now())
 	if err != nil {
 		return domain.VaccineView{}, err
@@ -135,27 +139,27 @@ func (s *VaccineService) vetPatient(ctx context.Context, vetID, petID string, ca
 }
 
 // ownSignedDose is vetPatient for editing signed doses, plus the dose id
-// naming a dose of the pet signed by this vet. Any other dose is
-// domain.ErrNotFound, never forbidden.
-func (s *VaccineService) ownSignedDose(ctx context.Context, vetID, petID, id string) (domain.Pet, domain.Profile, error) {
-	pet, profile, err := s.vetPatient(ctx, vetID, petID, access.EditSignedDoses)
+// naming a dose of the pet signed by this vet, which it returns. Any other
+// dose is domain.ErrNotFound, never forbidden.
+func (s *VaccineService) ownSignedDose(ctx context.Context, vetID, petID, id string) (domain.Pet, domain.Vaccine, error) {
+	pet, _, err := s.vetPatient(ctx, vetID, petID, access.EditSignedDoses)
 	if err != nil {
-		return domain.Pet{}, domain.Profile{}, err
+		return domain.Pet{}, domain.Vaccine{}, err
 	}
 	if !isPetID(id) {
-		return domain.Pet{}, domain.Profile{}, domain.ErrNotFound
+		return domain.Pet{}, domain.Vaccine{}, domain.ErrNotFound
 	}
 	v, err := s.store.Get(ctx, pet.OwnerID, petID, id)
 	if err != nil {
-		return domain.Pet{}, domain.Profile{}, err
+		return domain.Pet{}, domain.Vaccine{}, err
 	}
 	if v.RecordedBy != vetID {
-		return domain.Pet{}, domain.Profile{}, domain.ErrNotFound
+		return domain.Pet{}, domain.Vaccine{}, domain.ErrNotFound
 	}
-	return pet, profile, nil
+	return pet, v, nil
 }
 
-// buildSigned builds a dose of the owner's pet signed by the vet. The vet
+// buildSigned builds a new dose of the owner's pet signed by the vet. The vet
 // name, place and signature come from the vet's profile, never from in.
 func (s *VaccineService) buildSigned(ownerID, petID, vetID string, profile domain.Profile, in domain.VaccineInput) (domain.Vaccine, error) {
 	vetName, place, label := domain.VaccineSignature(profile)

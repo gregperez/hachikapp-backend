@@ -28,7 +28,8 @@ type VaccinePort interface {
 	// domain.ErrVaccineLimitReached when the pet already has
 	// domain.MaxVaccinesPerPet doses.
 	Create(ctx context.Context, v domain.Vaccine, loc *time.Location, now time.Time) (domain.Vaccine, error)
-	// Update replaces the editable fields of v.ID and its signature label, and
+	// Update replaces the editable fields of v.ID (the service passes the
+	// stored signature label of a signed dose unchanged), and
 	// returns domain.ErrStaleVersion when expectedVersion is outdated. The
 	// signer never changes: with an empty v.RecordedBy a signed dose is
 	// domain.ErrVaccineLocked, and with a vet in v.RecordedBy a dose that vet

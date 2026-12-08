@@ -380,6 +380,7 @@ func TestVaccineResponseShowsSignature(t *testing.T) {
 		ID: testVaccineID, PetID: testPetID, Name: "Antirrábica", AppliedOn: time.Date(2026, 3, 14, 0, 0, 0, 0, time.UTC),
 		PeriodKind: domain.PeriodSingle, RecordedBy: "vet-id", RecordedByLabel: "Dra. Vera Soto, Clínica Sur",
 	}, domain.StatusSingle)
+	view.SignedByViewer = true // vet-only; the owner DTO has no such key
 	raw, err := json.Marshal(toVaccineResponse(view))
 	if err != nil {
 		t.Fatal(err)

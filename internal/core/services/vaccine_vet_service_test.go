@@ -271,18 +271,13 @@ func TestVetUpdate_OnlyOwnDoseAndOnlyWithActiveAccess(t *testing.T) {
 	notMine("owner's dose", own.ID, edit(own))
 	notMine("malformed id", "nope", edit(own))
 
-	// Its own dose it may change; the signature follows its current profile.
-	f.access.mu.Lock()
-	p := f.access.profiles[accVet]
-	p.Clinic = "Clínica Nueva"
-	f.access.profiles[accVet] = p
-	f.access.mu.Unlock()
+	// Its own dose it may change.
 	updated, err := f.vaccines.UpdateAsVet(ctx, accVet, accPetA, mine.ID, edit(mine))
 	if err != nil {
 		t.Fatalf("vet update own dose: %v", err)
 	}
-	if updated.AppliedOn.Format("2006-01-02") != "2026-05-03" || updated.RecordedByLabel != "Dra. Vera Soto, Clínica Nueva" ||
-		updated.Place != "Clínica Nueva" || updated.RecordedBy != accVet || updated.OwnerID != accOwnerA {
+	if updated.AppliedOn.Format("2006-01-02") != "2026-05-03" || updated.RecordedByLabel != "Dra. Vera Soto, Clinica Sur" ||
+		updated.Place != "Clinica Sur" || updated.RecordedBy != accVet || updated.OwnerID != accOwnerA || !updated.SignedByViewer {
 		t.Fatalf("updated=%+v", updated.Vaccine)
 	}
 	if _, err := f.vaccines.UpdateAsVet(ctx, accVet, accPetA, mine.ID, yearlyDose("Antirrábica", "2026-05-03")); err == nil {
@@ -329,6 +324,44 @@ func TestVetUpdate_OnlyOwnDoseAndOnlyWithActiveAccess(t *testing.T) {
 	}
 	if _, ok := f.ownerList(t)[mine.ID]; ok {
 		t.Fatal("dose still listed after vet delete")
+	}
+}
+
+// The signature is a copy taken when signing (spec 5): a later edit by the
+// same vet keeps it, even after the vet's profile changed clinic, and the
+// request body never sets it.
+func TestVetUpdate_KeepsSignatureFromSigningTime(t *testing.T) {
+	f := newVetVaccineFixture(t)
+	ctx := context.Background()
+	f.give(accVet, domain.AccountVet, domain.AccessActive)
+	signed := f.vetCreate(t, accVet, yearlyDose("Antirrábica", "2026-05-02"))
+
+	f.access.mu.Lock()
+	p := f.access.profiles[accVet]
+	p.ProfessionalName, p.Clinic = "Dra. Vera Soto Ruiz", "Clínica Nueva"
+	f.access.profiles[accVet] = p
+	f.access.mu.Unlock()
+
+	in := domain.VaccineInput{Name: "Antirrábica", AppliedOn: "2026-05-03", PeriodKind: domain.PeriodMonths,
+		PeriodValue: intPtr(6), VetName: "Dr. Falso", Place: "Otra", Version: signed.Version}
+	updated, err := f.vaccines.UpdateAsVet(ctx, accVet, accPetA, signed.ID, in)
+	if err != nil {
+		t.Fatalf("vet update: %v", err)
+	}
+	if updated.VetName != "Dra. Vera Soto" || updated.Place != "Clinica Sur" || updated.RecordedByLabel != "Dra. Vera Soto, Clinica Sur" {
+		t.Fatalf("signature changed: vet=%q place=%q label=%q", updated.VetName, updated.Place, updated.RecordedByLabel)
+	}
+	if updated.AppliedOn.Format("2006-01-02") != "2026-05-03" || updated.PeriodKind != domain.PeriodMonths ||
+		updated.NextDueOn.Format("2006-01-02") != "2026-11-03" || updated.Version != signed.Version+1 {
+		t.Fatalf("editable fields not applied: %+v", updated.Vaccine)
+	}
+	if got := f.ownerList(t)[signed.ID]; got.RecordedByLabel != "Dra. Vera Soto, Clinica Sur" || got.Place != "Clinica Sur" {
+		t.Fatalf("owner view=%+v", got.Vaccine)
+	}
+	// A new dose signed after the change carries the new profile.
+	fresh := f.vetCreate(t, accVet, yearlyDose("Óctuple", "2026-05-04"))
+	if fresh.RecordedByLabel != "Dra. Vera Soto Ruiz, Clínica Nueva" || fresh.Place != "Clínica Nueva" {
+		t.Fatalf("new dose signature=%q place=%q", fresh.RecordedByLabel, fresh.Place)
 	}
 }
 

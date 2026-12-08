@@ -7,7 +7,7 @@ import (
 	"github.com/gregperez/hachikapp-backend/internal/core/domain"
 	"github.com/gregperez/hachikapp-backend/internal/infra/primary/controller/dto"
 	sharedin "github.com/gregperez/hachikapp-backend/internal/infra/primary/controller/dto/inputs/shared"
-	vaccout "github.com/gregperez/hachikapp-backend/internal/infra/primary/controller/dto/outputs/vaccines"
+	sharedout "github.com/gregperez/hachikapp-backend/internal/infra/primary/controller/dto/outputs/shared"
 	"github.com/gregperez/hachikapp-backend/internal/infra/primary/httpapi"
 )
 
@@ -34,7 +34,7 @@ func (sc *SharedController) registerVaccineRoutes(shared *gin.RouterGroup) {
 // @Security BearerAuth
 // @Produce json
 // @Param id path string true "Pet ID"
-// @Success 200 {object} dto.ResponseDto{data=[]vaccout.VaccineResponse}
+// @Success 200 {object} dto.ResponseDto{data=[]sharedout.VaccineResponse}
 // @Failure 401 {object} httpapi.Problem
 // @Failure 404 {object} httpapi.Problem
 // @Router /v1/shared/pets/{id}/vaccines [get]
@@ -49,9 +49,9 @@ func (sc *SharedController) ListVaccines() gin.HandlerFunc {
 			writeVaccineError(c, err)
 			return
 		}
-		out := make([]vaccout.VaccineResponse, 0, len(views))
+		out := make([]sharedout.VaccineResponse, 0, len(views))
 		for _, v := range views {
-			out = append(out, toVaccineResponse(v))
+			out = append(out, sharedout.NewVaccineResponse(v))
 		}
 		c.Header("Cache-Control", "private, no-store")
 		c.JSON(http.StatusOK, dto.ResponseDto{Status: http.StatusOK, Message: "Ok", Data: out})
@@ -67,7 +67,7 @@ func (sc *SharedController) ListVaccines() gin.HandlerFunc {
 // @Produce json
 // @Param id path string true "Pet ID"
 // @Param body body sharedin.VaccineRequest true "Vaccine dose"
-// @Success 201 {object} dto.ResponseDto{data=vaccout.VaccineResponse}
+// @Success 201 {object} dto.ResponseDto{data=sharedout.VaccineResponse}
 // @Failure 400 {object} httpapi.Problem
 // @Failure 401 {object} httpapi.Problem
 // @Failure 404 {object} httpapi.Problem
@@ -90,13 +90,13 @@ func (sc *SharedController) CreateVaccine() gin.HandlerFunc {
 			return
 		}
 		c.Header("Location", "/v1/shared/pets/"+view.PetID+"/vaccines/"+view.ID)
-		c.JSON(http.StatusCreated, dto.ResponseDto{Status: http.StatusCreated, Message: "Created", Data: toVaccineResponse(view)})
+		c.JSON(http.StatusCreated, dto.ResponseDto{Status: http.StatusCreated, Message: "Created", Data: sharedout.NewVaccineResponse(view)})
 	}
 }
 
 // UpdateVaccine godoc
 // @Summary Update a dose I signed
-// @Description Only the vet that signed the dose, while it keeps an active access and its verification (404 otherwise). The version from the last read is required; a stale version returns 409. The signature is refreshed from the vet's profile.
+// @Description Only the vet that signed the dose, while it keeps an active access and its verification (404 otherwise). The version from the last read is required; a stale version returns 409. The signature, vet name and place stay as stored when the dose was signed.
 // @Tags Shared
 // @Security BearerAuth
 // @Accept json
@@ -104,7 +104,7 @@ func (sc *SharedController) CreateVaccine() gin.HandlerFunc {
 // @Param id path string true "Pet ID"
 // @Param vid path string true "Vaccine ID"
 // @Param body body sharedin.VaccineRequest true "Vaccine dose with version"
-// @Success 200 {object} dto.ResponseDto{data=vaccout.VaccineResponse}
+// @Success 200 {object} dto.ResponseDto{data=sharedout.VaccineResponse}
 // @Failure 400 {object} httpapi.Problem
 // @Failure 401 {object} httpapi.Problem
 // @Failure 404 {object} httpapi.Problem
@@ -126,7 +126,7 @@ func (sc *SharedController) UpdateVaccine() gin.HandlerFunc {
 			writeVaccineError(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, dto.ResponseDto{Status: http.StatusOK, Message: "Ok", Data: toVaccineResponse(view)})
+		c.JSON(http.StatusOK, dto.ResponseDto{Status: http.StatusOK, Message: "Ok", Data: sharedout.NewVaccineResponse(view)})
 	}
 }
 

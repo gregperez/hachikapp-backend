@@ -82,16 +82,16 @@ func TestSignedDoseUpdateKeepsSigner(t *testing.T) {
 		t.Fatalf("dose changed: %+v err=%v", got, err)
 	}
 
-	// The signer may, and refreshes the signature copy.
+	// The signer may; the service passes the stored signature back unchanged.
 	mine := sig
 	mine.AppliedOn = date("2026-03-02")
 	mine.NextDueOn = domain.ComputeNextDue(mine.AppliedOn, domain.PeriodYearly, nil)
-	mine.RecordedByLabel = "Dra. Vera Soto, Clínica Norte"
 	updated, err := f.store.Update(ctx, mine, sig.Version, f.loc, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.RecordedBy != vetID || updated.RecordedByLabel != "Dra. Vera Soto, Clínica Norte" || updated.Version != sig.Version+1 {
+	if updated.RecordedBy != vetID || updated.RecordedByLabel != signature || updated.VetName != "Dra. Vera Soto" ||
+		updated.Place != "Clínica Sur" || updated.Version != sig.Version+1 {
 		t.Fatalf("updated=%+v", updated)
 	}
 	f.expectScheduled(t, sig.ID, date("2027-03-02"), allPending)

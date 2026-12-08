@@ -26,7 +26,8 @@ type VaccineUseCase interface {
 // otherwise, and for walkers and owners, every call is domain.ErrNotFound. The
 // vet sees every dose and its files, but changes only the doses it signed
 // (any other dose is domain.ErrNotFound). The vet name, place and signature
-// come from the vet's profile; VaccineInput.VetName and Place are ignored.
+// are copied from the vet's profile when the dose is signed and kept as they
+// were on later edits; VaccineInput.VetName and Place are always ignored.
 type VetVaccineUseCase interface {
 	ListAsVet(ctx context.Context, vetID, petID string) ([]domain.VaccineView, error)
 	CreateAsVet(ctx context.Context, vetID, petID string, in domain.VaccineInput) (domain.VaccineView, error)

@@ -2,9 +2,8 @@ package vaccines
 
 // VaccineResponse is one applied vaccine dose. Locked is true for a dose
 // signed by a vet: its owner cannot change or delete it, nor its files.
-// RecordedByLabel is the signature copied when the vet signed it. SignedByMe
-// is set on a vet's list for the doses that vet signed, the only ones it may
-// change.
+// RecordedByLabel is the signature copied when the vet signed it. Vets get
+// their own whitelist DTO (dto/outputs/shared.VaccineResponse).
 type VaccineResponse struct {
 	ID              string `json:"id"`
 	PetID           string `json:"petId"`
@@ -20,7 +19,6 @@ type VaccineResponse struct {
 	HasCertificate  bool   `json:"hasCertificate"`
 	Locked          bool   `json:"locked"`
 	RecordedByLabel string `json:"recordedByLabel,omitempty" example:"Dra. Vera Soto, Clínica Sur"`
-	SignedByMe      bool   `json:"signedByMe,omitempty"`
 	Status          string `json:"status" enums:"superseded,single,overdue,due_soon,up_to_date"`
 	Version         int64  `json:"version"`
 	CreatedAt       string `json:"createdAt"`

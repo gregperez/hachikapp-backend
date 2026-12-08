@@ -511,7 +511,6 @@ func toVaccineResponse(v domain.VaccineView) vaccout.VaccineResponse {
 		HasCertificate:  v.HasCertificate,
 		Locked:          v.Locked,
 		RecordedByLabel: v.RecordedByLabel,
-		SignedByMe:      v.SignedByViewer,
 		Status:          string(v.Status),
 		Version:         v.Version,
 		CreatedAt:       v.CreatedAt.UTC().Format(time.RFC3339),

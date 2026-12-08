@@ -147,8 +147,14 @@ func TestSharedVaccineHTTP_VetCRUD(t *testing.T) {
 		t.Fatal(err)
 	}
 	if env.Data["locked"] != true || env.Data["signedByMe"] != true || env.Data["recordedByLabel"] != "Dra. Vera Soto, Clínica Sur" ||
-		env.Data["vetName"] != "Dra. Vera Soto" {
+		env.Data["vetName"] != "Dra. Vera Soto" || env.Data["place"] != "Clínica Sur" {
 		t.Fatalf("create data=%v", env.Data)
+	}
+	// The vet routes answer with the shared whitelist DTO, not the owner's.
+	for _, key := range []string{"petId", "createdAt", "updatedAt", "ownerId", "recordedBy"} {
+		if _, ok := env.Data[key]; ok {
+			t.Fatalf("vet response has owner key %q: %v", key, env.Data)
+		}
 	}
 
 	w = doVaccine(engine, http.MethodPut, sharedVaccBase+"/"+testVaccineID, []byte(vetVaccineJSON), nil)
@@ -166,7 +172,7 @@ func TestSharedVaccineHTTP_VetCRUD(t *testing.T) {
 	if w.Header().Get("Cache-Control") != "private, no-store" {
 		t.Fatalf("list cache-control=%q", w.Header().Get("Cache-Control"))
 	}
-	if list.Data[0]["signedByMe"] != true || list.Data[1]["signedByMe"] != nil || list.Data[1]["locked"] != false {
+	if list.Data[0]["signedByMe"] != true || list.Data[1]["signedByMe"] != false || list.Data[1]["locked"] != false {
 		t.Fatalf("list=%v", list.Data)
 	}
 
