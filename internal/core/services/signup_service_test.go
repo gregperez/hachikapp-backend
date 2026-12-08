@@ -1,10 +1,13 @@
 package services_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -347,6 +350,11 @@ func TestSignup_ValidationErrors(t *testing.T) {
 		"blank name":       {func(in *services.SignupInput) { in.Name = "  " }, domain.ErrInvalidProfile},
 		"name too long":    {func(in *services.SignupInput) { in.Name = long }, domain.ErrInvalidProfile},
 		"invalid email":    {func(in *services.SignupInput) { in.Email = "no-at-sign" }, domain.ErrInvalidProfile},
+		"email with space": {func(in *services.SignupInput) { in.Email = "ana perez@example.test" }, domain.ErrInvalidProfile},
+		"email with tab":   {func(in *services.SignupInput) { in.Email = "ana\t@example.test" }, domain.ErrInvalidProfile},
+		"email with NUL":   {func(in *services.SignupInput) { in.Email = "ana\x00@example.test" }, domain.ErrInvalidProfile},
+		"email with CRLF":  {func(in *services.SignupInput) { in.Email = "ana@example.test\r\nBcc: x@example.test" }, domain.ErrInvalidProfile},
+		"email with NBSP":  {func(in *services.SignupInput) { in.Email = "ana\u00a0@example.test" }, domain.ErrInvalidProfile},
 		"short password":   {func(in *services.SignupInput) { in.Password = "corta" }, domain.ErrWeakPassword},
 		"password w/ name": {func(in *services.SignupInput) { in.Password = "ana-perez-mascotas-2026" }, domain.ErrWeakPassword},
 	}
@@ -640,7 +648,7 @@ func TestResendVerification_AlwaysNil(t *testing.T) {
 	ctx := context.Background()
 	f.store.put(memAccount{id: "u-active", email: "act@example.test", kind: domain.AccountOwner, active: true})
 
-	for _, email := range []string{"nobody@example.test", "act@example.test", "", "not-an-email"} {
+	for _, email := range []string{"nobody@example.test", "act@example.test", "", "not-an-email", "ana @example.test", "ana\x00@example.test"} {
 		if err := f.svc.ResendVerification(ctx, email); err != nil {
 			t.Fatalf("%q err=%v", email, err)
 		}
@@ -688,13 +696,188 @@ func TestResendVerification_AlwaysNil(t *testing.T) {
 	}
 }
 
-func TestSignup_MailerFailureIsReturned(t *testing.T) {
+// signupFailure breaks one step that runs after the account state is known.
+type signupFailure string
+
+const (
+	failMailer   signupFailure = "mailer"
+	failStore    signupFailure = "store"
+	failCooldown signupFailure = "cooldown limiter"
+	failRandom   signupFailure = "token randomness"
+)
+
+// echoingMailer fails like an SMTP server that echoes the recipient, and
+// keeps what it was asked to send.
+type echoingMailer struct {
+	mu       sync.Mutex
+	attempts []domain.Email
+}
+
+func (m *echoingMailer) Send(_ context.Context, e domain.Email) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.attempts = append(m.attempts, e)
+	return fmt.Errorf("550 mailbox unavailable <%s>", e.To)
+}
+
+// failingStore fails the writes of the signup flow.
+type failingStore struct{ *memAccounts }
+
+func (failingStore) CreateSelfRegistered(context.Context, string, string, string, domain.AccountType,
+	string, string, string, time.Time) (string, error) {
+	return "", errors.New("store down: insert ana@example.test")
+}
+
+func (failingStore) IssueToken(context.Context, string, domain.AccountTokenPurpose, string, time.Time, time.Time) error {
+	return errors.New("store down: issue token")
+}
+
+// cooldownFailingLimiter fails only the cooldown, which runs after the state is known.
+type cooldownFailingLimiter struct{ ports.LoginLimiter }
+
+func (l cooldownFailingLimiter) Allow(ctx context.Context, scope ports.LoginLimitScope, key string) (ports.LoginLimitResult, error) {
+	if scope == ports.VerifyResendCooldown {
+		return ports.LoginLimitResult{}, errors.New("limiter down")
+	}
+	return l.LoginLimiter.Allow(ctx, scope, key)
+}
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errors.New("entropy down") }
+
+func TestSignup_FailuresAfterTheStateAnswerNilAndLogNoSecrets(t *testing.T) {
+	t.Parallel()
+	const email = "ana@example.test"
+	states := map[string]func(*memAccounts){
+		"new": func(*memAccounts) {},
+		"active": func(m *memAccounts) {
+			m.put(memAccount{id: "u-act", email: email, kind: domain.AccountOwner, active: true})
+		},
+		"pending": func(m *memAccounts) {
+			m.put(memAccount{id: "u-pen", email: email, kind: domain.AccountOwner, state: domain.SignupPendingEmail})
+		},
+		"inactive foreign": func(m *memAccounts) { m.put(memAccount{id: "u-off", email: email, kind: domain.AccountWalker}) },
+	}
+	for _, failure := range []signupFailure{failMailer, failStore, failCooldown, failRandom} {
+		for stateName, seed := range states {
+			t.Run(string(failure)+"/"+stateName, func(t *testing.T) {
+				t.Parallel()
+				now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+				mem := newMemAccounts()
+				seed(mem)
+				var store ports.AccountTokenPort = mem
+				var mailer ports.Mailer = &memMailer{}
+				echo := &echoingMailer{}
+				var random io.Reader = rand.Reader
+				limiter, err := ratelimit.NewMemory(ratelimit.Config{Scopes: ratelimit.AccountScopes(), MaxEntries: 100,
+					Now: func() time.Time { return now }})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var lim ports.LoginLimiter = limiter
+				switch failure {
+				case failMailer:
+					mailer = echo
+				case failStore:
+					store = failingStore{mem}
+				case failCooldown:
+					lim = cooldownFailingLimiter{limiter}
+				case failRandom:
+					random = failingReader{}
+				}
+				var logs bytes.Buffer
+				svc := services.NewSignupService(store, mailer, passwordValidation{}, nil, lim, &memAudit{},
+					[]byte("test-pepper"), signupBaseURL, true, random).
+					WithClock(func() time.Time { return now }).
+					WithLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+				ctx := context.Background()
+				if err := svc.Signup(ctx, ownerSignup(email)); err != nil {
+					t.Fatalf("signup err=%v, want nil", err)
+				}
+				now = now.Add(61 * time.Second)
+				if err := svc.ResendVerification(ctx, email); err != nil {
+					t.Fatalf("resend err=%v, want nil", err)
+				}
+				out := logs.String()
+				if strings.Contains(strings.ToLower(out), "ana") || strings.Contains(out, "@") {
+					t.Fatalf("log leaks the email: %s", out)
+				}
+				echo.mu.Lock()
+				defer echo.mu.Unlock()
+				for _, e := range echo.attempts {
+					if i := strings.Index(e.Text, "/verificar/"); i >= 0 {
+						token := strings.Fields(e.Text[i+len("/verificar/"):])[0]
+						if strings.Contains(out, token) {
+							t.Fatalf("log leaks the token: %s", out)
+						}
+					}
+				}
+				if strings.Contains(out, "550") || strings.Contains(out, "mailbox") {
+					t.Fatalf("log carries the mailer error text: %s", out)
+				}
+			})
+		}
+	}
+}
+
+func TestSignup_FailedVerificationEmailKeepsAccountAndResendWorks(t *testing.T) {
 	t.Parallel()
 	f := newSignupFixture(t, true)
+	ctx := context.Background()
 	f.mail.err = errors.New("smtp down")
-	if err := f.svc.Signup(context.Background(), ownerSignup("ana@example.test")); err == nil {
-		t.Fatal("want the mailer error")
+	if err := f.svc.Signup(ctx, ownerSignup("ana@example.test")); err != nil {
+		t.Fatalf("err=%v, want nil", err)
 	}
+	acc, ok := f.store.get("ana@example.test")
+	if !ok || acc.state != domain.SignupPendingEmail {
+		t.Fatalf("account=%+v ok=%v, want it kept pending", acc, ok)
+	}
+	f.mail.err = nil
+	f.now = f.now.Add(61 * time.Second)
+	if err := f.svc.ResendVerification(ctx, "ana@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.VerifyEmail(ctx, verifyTokenFrom(t, f.mail.last())); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSignup_ErrorsBeforeTheStateAreReturned(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	stateErr := errors.New("db down")
+	svc := services.NewSignupService(stateFailingStore{newMemAccounts(), stateErr}, &memMailer{}, passwordValidation{}, nil,
+		&recordingLimiter{}, nil, []byte("test-pepper"), signupBaseURL, true, rand.Reader)
+	if err := svc.Signup(ctx, ownerSignup("ana@example.test")); !errors.Is(err, stateErr) {
+		t.Fatalf("signup err=%v", err)
+	}
+	if err := svc.ResendVerification(ctx, "ana@example.test"); !errors.Is(err, stateErr) {
+		t.Fatalf("resend err=%v", err)
+	}
+}
+
+func TestSignup_EmptyIPIsAnError(t *testing.T) {
+	t.Parallel()
+	f := newSignupFixture(t, true)
+	in := ownerSignup("ana@example.test")
+	in.IP = " "
+	err := f.svc.Signup(context.Background(), in)
+	if err == nil || errors.Is(err, core.ErrTooManyRequests) {
+		t.Fatalf("err=%v, want a missing client IP error", err)
+	}
+	if _, ok := f.store.get("ana@example.test"); ok || f.mail.count() != 0 {
+		t.Fatal("signup without a client IP did something")
+	}
+}
+
+type stateFailingStore struct {
+	*memAccounts
+	err error
+}
+
+func (s stateFailingStore) StateOf(context.Context, string) (ports.AccountState, error) {
+	return ports.AccountState{}, s.err
 }
 
 type limiterCall struct {

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	authBasePorts "github.com/WilsonSayago/authBase/v4/core/port"
@@ -20,7 +22,9 @@ type SignupInput = core.SignupInput
 
 // SignupService is public self-registration: it creates pending accounts,
 // emails their single-use verification links and activates them. Its answers
-// never tell whether an email already has an account.
+// never tell whether an email already has an account: once the account
+// state of the email is known, every failure (store, limiter, token, mail) is
+// logged without the email, token or error text and answered with nil.
 type SignupService struct {
 	store     ports.AccountTokenPort
 	mailer    ports.Mailer
@@ -33,6 +37,7 @@ type SignupService struct {
 	enabled   bool
 	random    io.Reader
 	now       func() time.Time
+	logger    *slog.Logger
 }
 
 var _ core.SignupUseCase = (*SignupService)(nil)
@@ -61,8 +66,19 @@ func NewSignupService(
 	return &SignupService{
 		store: store, mailer: mailer, hasher: hasher, passwords: passwords, limiter: limiter,
 		audit: audit, pepper: pepper, baseURL: baseURL, enabled: enabled, random: random,
-		now: func() time.Time { return time.Now().UTC() },
+		now:    func() time.Time { return time.Now().UTC() },
+		logger: slog.New(slog.DiscardHandler),
 	}
+}
+
+// WithLogger sets where failures answered as success are logged; nil
+// discards them.
+func (s *SignupService) WithLogger(logger *slog.Logger) *SignupService {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	s.logger = logger
+	return s
 }
 
 // WithClock replaces the time source (tests).
@@ -98,16 +114,16 @@ func (s *SignupService) Signup(ctx context.Context, in SignupInput) error {
 		return fmt.Errorf("signup account state: %w", err)
 	}
 	if !state.Exists {
-		created, err := s.create(ctx, in, passwordHash)
+		created, userID, err := s.create(ctx, in, passwordHash)
 		if err != nil || created {
-			return err
+			return s.drop(ctx, "signup", userID, err)
 		}
 		// Created concurrently: answer for the account that won.
 		if state, err = s.store.StateOf(ctx, in.Email); err != nil {
 			return fmt.Errorf("signup account state: %w", err)
 		}
 	}
-	return s.notifyExisting(ctx, in.Email, state)
+	return s.drop(ctx, "signup", state.UserID, s.notifyExisting(ctx, in.Email, state))
 }
 
 func (s *SignupService) VerifyEmail(ctx context.Context, token string) error {
@@ -148,30 +164,62 @@ func (s *SignupService) ResendVerification(ctx context.Context, email string) er
 	if !state.PendingEmail {
 		return nil
 	}
-	return s.resendVerification(ctx, state.UserID, email)
+	return s.drop(ctx, "resend_verification", state.UserID, s.resendVerification(ctx, state.UserID, email))
 }
+
+// drop logs a failure that happened once the account state was known and
+// answers nil, so an error cannot tell which state the email is in. The log
+// carries the scope, the user id and the class of the error, never its text:
+// mail server replies echo the recipient.
+func (s *SignupService) drop(ctx context.Context, scope, userID string, err error) error {
+	if err == nil {
+		return nil
+	}
+	attrs := []any{"scope", scope, "error_class", domain.ErrorClass(err)}
+	var step stepError
+	if errors.As(err, &step) {
+		attrs = append(attrs, "step", step.step)
+	}
+	if userID != "" {
+		attrs = append(attrs, "user_id", userID)
+	}
+	s.logger.WarnContext(ctx, "account email step failed; answered as usual", attrs...)
+	return nil
+}
+
+// stepError names the step of the flow that failed, for the log.
+type stepError struct {
+	step string
+	err  error
+}
+
+func (e stepError) Error() string { return e.step + ": " + e.err.Error() }
+
+func (e stepError) Unwrap() error { return e.err }
 
 // create stores the pending account with its verification token and emails
 // the link. created is false when the email got an account concurrently.
-func (s *SignupService) create(ctx context.Context, in SignupInput, passwordHash string) (bool, error) {
+// When the email cannot be sent the account stays pending: a resend after the
+// cooldown (or a new signup) sends a new link.
+func (s *SignupService) create(ctx context.Context, in SignupInput, passwordHash string) (created bool, userID string, err error) {
 	token, hash, err := s.newToken()
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	id, err := s.store.CreateSelfRegistered(ctx, in.Name, in.Email, passwordHash, in.AccountType,
 		in.ProfessionalName, in.Clinic, hash, s.now().Add(domain.VerifyEmailTTL))
 	if errors.Is(err, domain.ErrConflict) {
-		return false, nil
+		return false, "", nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("create self-registered account: %w", err)
+		return false, "", stepError{"create_account", err}
 	}
 	s.audit.PrivilegeChange(ctx, "signup", id, id, nil, nil)
 	// Starts the cooldown so an immediate resend does not send a second link.
 	if _, err := s.cooldownOver(ctx, in.Email); err != nil {
-		return true, err
+		return true, id, err
 	}
-	return true, s.sendVerification(ctx, in.Email, in.Name, token)
+	return true, id, s.sendVerification(ctx, in.Email, in.Name, token)
 }
 
 // notifyExisting answers a signup for an email that has an account: an
@@ -182,7 +230,7 @@ func (s *SignupService) notifyExisting(ctx context.Context, email string, state 
 	case state.Active:
 		msg := RenderAccountExists(email, "", s.baseURL+"/olvide-contrasena")
 		if err := s.mailer.Send(ctx, msg); err != nil {
-			return fmt.Errorf("send account exists email: %w", err)
+			return stepError{"send_account_exists", err}
 		}
 		return nil
 	case state.PendingEmail:
@@ -204,7 +252,7 @@ func (s *SignupService) resendVerification(ctx context.Context, userID, email st
 	}
 	now := s.now()
 	if err := s.store.IssueToken(ctx, userID, domain.TokenVerifyEmail, hash, now.Add(domain.VerifyEmailTTL), now); err != nil {
-		return fmt.Errorf("issue verification token: %w", err)
+		return stepError{"issue_token", err}
 	}
 	return s.sendVerification(ctx, email, "", token)
 }
@@ -212,13 +260,18 @@ func (s *SignupService) resendVerification(ctx context.Context, userID, email st
 func (s *SignupService) sendVerification(ctx context.Context, email, name, token string) error {
 	msg := RenderVerifyEmail(email, name, s.baseURL+"/verificar/"+token)
 	if err := s.mailer.Send(ctx, msg); err != nil {
-		return fmt.Errorf("send verification email: %w", err)
+		return stepError{"send_verification", err}
 	}
 	return nil
 }
 
 // allowIP applies a per-IP quota: exceeding it is a *core.RateLimitedError.
+// An empty IP is an error: it would put every caller in one shared bucket.
 func (s *SignupService) allowIP(ctx context.Context, scope ports.LoginLimitScope, ip string) error {
+	ip = strings.TrimSpace(ip)
+	if ip == "" {
+		return errMissingClientIP
+	}
 	res, err := s.limiter.Allow(ctx, scope, domain.KeyedHash(s.pepper, ip))
 	if err != nil {
 		return fmt.Errorf("signup ip limit: %w", err)
@@ -242,8 +295,15 @@ func (s *SignupService) allowEmail(ctx context.Context, scope ports.LoginLimitSc
 // cooldownOver reports whether a verification email may go to email now, and
 // starts a new cooldown when it may.
 func (s *SignupService) cooldownOver(ctx context.Context, email string) (bool, error) {
-	return s.allowEmail(ctx, ports.VerifyResendCooldown, email)
+	over, err := s.allowEmail(ctx, ports.VerifyResendCooldown, email)
+	if err != nil {
+		return false, stepError{"cooldown", err}
+	}
+	return over, nil
 }
+
+// errMissingClientIP reports a caller that did not pass the client IP.
+var errMissingClientIP = errors.New("signup: client IP is required for the rate limit")
 
 // emailKey is the rate-limit key of an email: a keyed hash of its lower-cased
 // form, never the address itself.
@@ -254,7 +314,7 @@ func (s *SignupService) emailKey(email string) string {
 func (s *SignupService) newToken() (token, hash string, err error) {
 	token, err = domain.NewAccountToken(s.random)
 	if err != nil {
-		return "", "", fmt.Errorf("account token: %w", err)
+		return "", "", stepError{"new_token", err}
 	}
 	return token, domain.AccountTokenHash(token), nil
 }
@@ -287,10 +347,14 @@ func normalizeEmail(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))
 }
 
-// validEmail is a sanity check; the API validates the address format.
+// validEmail is a sanity check; the API validates the address format. It
+// refuses spaces and control characters (header injection, look-alikes).
 func validEmail(email string) bool {
 	local, domainPart, ok := strings.Cut(email, "@")
-	return ok && local != "" && domainPart != "" && len(email) <= domain.MaxEmailBytes && utf8.ValidString(email)
+	if !ok || local == "" || domainPart == "" || len(email) > domain.MaxEmailBytes || !utf8.ValidString(email) {
+		return false
+	}
+	return !strings.ContainsFunc(email, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
 }
 
 func validSignupField(v string) bool {
