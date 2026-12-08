@@ -179,6 +179,16 @@ func applyEnv(cfg *Config) error {
 	setStr(&cfg.Notifications.SMTP.Password, "SMTP_PASSWORD")
 	setStr(&cfg.Notifications.SMTP.From, "SMTP_FROM")
 	cfg.Notifications.SMTP.Host = strings.TrimSpace(cfg.Notifications.SMTP.Host)
+	setStr(&cfg.Notifications.Resend.APIKey, "RESEND_API_KEY")
+	setStr(&cfg.Notifications.Resend.From, "RESEND_FROM")
+	cfg.Notifications.Resend.APIKey = strings.TrimSpace(cfg.Notifications.Resend.APIKey)
+	if v := os.Getenv("SIGNUP_ENABLED"); v != "" {
+		b, err := parseBoolStrict(v)
+		if err != nil {
+			return RedactedError("signup.enabled", err.Error())
+		}
+		cfg.Signup.Enabled = b
+	}
 	return applyOIDCEnv(&cfg.Auth.OIDC)
 }
 

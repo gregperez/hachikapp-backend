@@ -23,8 +23,16 @@ type Config struct {
 	Runtime  RuntimeConfig
 	Auth     AuthConfig
 	Public   PublicConfig
+	Signup   SignupConfig
 
 	Notifications NotificationsConfig
+}
+
+// SignupConfig controls public self-registration.
+type SignupConfig struct {
+	// Enabled exposes signup, email verification and resend-verification.
+	// Password recovery does not depend on it.
+	Enabled bool
 }
 
 // DefaultVisitorPepper is the development-only pepper; production rejects it.
@@ -43,7 +51,27 @@ type NotificationsConfig struct {
 	// Enabled turns on email delivery (in-app notices are always created).
 	Enabled bool
 	SMTP    SMTPConfig
+	Resend  ResendConfig
 }
+
+// DefaultResendFrom is Resend's shared test sender, usable before a domain
+// is verified.
+const DefaultResendFrom = "onboarding@resend.dev"
+
+// ResendConfig is the Resend email API. With APIKey set it takes precedence
+// over SMTP.
+type ResendConfig struct {
+	APIKey string // secret: never log or print it
+	From   string
+}
+
+// String redacts the API key so formatting the config never leaks it.
+func (r ResendConfig) String() string {
+	return fmt.Sprintf("{APIKey:[redacted] From:%s}", r.From)
+}
+
+// GoString redacts the API key for %#v.
+func (r ResendConfig) GoString() string { return r.String() }
 
 // SMTPConfig is the outgoing mail server. Without Host the log mailer is used.
 type SMTPConfig struct {
@@ -181,6 +209,7 @@ func Defaults() Config {
 		Notifications: NotificationsConfig{
 			Enabled: true,
 			SMTP:    SMTPConfig{Port: 587},
+			Resend:  ResendConfig{From: DefaultResendFrom},
 		},
 		Runtime: RuntimeConfig{
 			Environment: EnvDevelopment,

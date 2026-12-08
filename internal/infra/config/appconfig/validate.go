@@ -165,7 +165,7 @@ func (c Config) validateProduction() error {
 	if len(c.Public.VisitorPepper) < 32 {
 		return RedactedError("public.visitorPepper", "must be at least 32 characters in production")
 	}
-	if c.Notifications.Enabled {
+	if c.Notifications.Enabled && c.Notifications.Resend.APIKey == "" {
 		if strings.TrimSpace(c.Notifications.SMTP.Host) == "" {
 			return RedactedError("notifications.smtp.host", "is required in production when notifications are enabled")
 		}
@@ -177,6 +177,11 @@ func (c Config) validateProduction() error {
 }
 
 func (n NotificationsConfig) validate() error {
+	if n.Resend.APIKey != "" {
+		if _, err := mail.ParseAddress(n.Resend.From); err != nil {
+			return RedactedError("notifications.resend.from", "must be a valid email address")
+		}
+	}
 	s := n.SMTP
 	if strings.TrimSpace(s.Host) == "" {
 		return nil

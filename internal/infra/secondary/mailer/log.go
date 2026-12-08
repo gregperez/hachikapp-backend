@@ -27,8 +27,12 @@ func (l *Log) Send(ctx context.Context, email domain.Email) error {
 	return nil
 }
 
-// FromConfig returns the SMTP mailer when SMTP_HOST is set, else the log mailer.
+// FromConfig returns the Resend mailer when RESEND_API_KEY is set, else the
+// SMTP mailer when SMTP_HOST is set, else the log mailer.
 func FromConfig(cfg appconfig.Config, logger *slog.Logger) ports.Mailer {
+	if cfg.Notifications.Resend.APIKey != "" {
+		return NewResend(cfg.Notifications.Resend)
+	}
 	if cfg.Notifications.SMTP.Host != "" {
 		return NewSMTP(cfg.Notifications.SMTP)
 	}

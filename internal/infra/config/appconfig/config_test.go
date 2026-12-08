@@ -527,3 +527,68 @@ func TestSMTPPasswordNeverInErrors(t *testing.T) {
 		t.Fatal("formatting SMTPConfig leaks the password")
 	}
 }
+
+func TestResendAndSignupConfigFromEnv(t *testing.T) {
+	t.Setenv("DB_PASSWORD", "secret-password-value")
+	t.Setenv("DB_SSLMODE", "disable")
+	t.Setenv("APP_ENV", "development")
+
+	cfg, err := appconfig.Load(appconfig.DatabaseConfig{})
+	if err != nil {
+		t.Fatalf("Load defaults: %v", err)
+	}
+	if cfg.Notifications.Resend.APIKey != "" || cfg.Notifications.Resend.From != "onboarding@resend.dev" || cfg.Signup.Enabled {
+		t.Fatalf("defaults resend=%v signup=%+v", cfg.Notifications.Resend, cfg.Signup)
+	}
+
+	t.Setenv("RESEND_API_KEY", "  re_test_key_not_real  ")
+	t.Setenv("RESEND_FROM", "Hachikapp <no-reply@example.test>")
+	t.Setenv("SIGNUP_ENABLED", "true")
+	cfg, err = appconfig.Load(appconfig.DatabaseConfig{})
+	if err != nil {
+		t.Fatalf("Load env: %v", err)
+	}
+	r := cfg.Notifications.Resend
+	if r.APIKey != "re_test_key_not_real" || r.From != "Hachikapp <no-reply@example.test>" || !cfg.Signup.Enabled {
+		t.Fatalf("resend=%v signup=%+v", r, cfg.Signup)
+	}
+
+	t.Setenv("SIGNUP_ENABLED", "maybe")
+	if _, err := appconfig.Load(appconfig.DatabaseConfig{}); err == nil || !strings.Contains(err.Error(), "signup.enabled") {
+		t.Fatalf("expected signup.enabled error, got %v", err)
+	}
+	t.Setenv("SIGNUP_ENABLED", "false")
+
+	t.Setenv("RESEND_FROM", "not an address")
+	if _, err := appconfig.Load(appconfig.DatabaseConfig{}); err == nil || !strings.Contains(err.Error(), "notifications.resend.from") {
+		t.Fatalf("expected resend.from error, got %v", err)
+	}
+}
+
+func TestProductionAcceptsResendInsteadOfSMTP(t *testing.T) {
+	cfg := validProductionConfig()
+	cfg.Notifications.Enabled = true
+	cfg.Notifications.SMTP = appconfig.SMTPConfig{Port: 587}
+	cfg.Notifications.Resend = appconfig.ResendConfig{APIKey: "re_test_key_not_real", From: "no-reply@example.test"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("resend configured: %v", err)
+	}
+}
+
+func TestResendKeyNeverInErrorsOrFormatting(t *testing.T) {
+	const key = "re_secret_key_not_real_value"
+	cfg := validProductionConfig()
+	cfg.Notifications.Resend = appconfig.ResendConfig{APIKey: key, From: "bad"}
+	err := cfg.Validate()
+	if err == nil || strings.Contains(err.Error(), key) {
+		t.Fatalf("err=%v", err)
+	}
+	r := cfg.Notifications.Resend
+	if strings.Contains(fmt.Sprintf("%v %+v %#v %s", r, r, r, r), key) {
+		t.Fatal("formatting ResendConfig leaks the key")
+	}
+	n := cfg.Notifications
+	if strings.Contains(fmt.Sprintf("%v %+v", n, n), key) {
+		t.Fatal("formatting NotificationsConfig leaks the key")
+	}
+}
