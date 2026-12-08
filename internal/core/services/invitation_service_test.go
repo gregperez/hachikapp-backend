@@ -490,3 +490,30 @@ func TestInvite_EmailMatchesExistingAccountIgnoringCase(t *testing.T) {
 		t.Fatal("new walker email was not stored lowercased")
 	}
 }
+
+// acceptingRevoker simulates an invitation accepted concurrently, just before
+// the revoke: the account turns active under SetActive.
+type acceptingRevoker struct {
+	users *memUsers
+}
+
+func (r acceptingRevoker) RevokeOpen(ctx context.Context, userID string, _ time.Time) error {
+	return r.users.SetActive(ctx, userID, true)
+}
+
+func TestInvite_DeactivationWinsOverConcurrentAccept(t *testing.T) {
+	t.Parallel()
+	f := newInvitationFixture(t)
+	ctx := context.Background()
+	if err := f.access.InviteWalker(ctx, accOwnerA, accPetA, "paula@ex.com"); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := f.users.FindByEmail(ctx, "paula@ex.com")
+	admin := services.NewUserService(f.users, passwordValidation{}, nil).WithInvitations(acceptingRevoker{users: f.users})
+	if err := admin.SetActive(ctx, accOwnerB, u.GetId(), false); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.users.FindById(ctx, u.GetId()); got.GetActive() {
+		t.Fatal("an accept racing the deactivation left the account active")
+	}
+}

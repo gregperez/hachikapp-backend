@@ -374,6 +374,11 @@ func (s *UserService) SetActive(ctx context.Context, actorID, userID string, act
 		if err := s.invitations.RevokeOpen(ctx, userID, s.now().UTC()); err != nil {
 			return fmt.Errorf("revoke invitations: %w", err)
 		}
+		// Read again: an invitation accepted just before the revoke may have
+		// activated the account since the first read.
+		if existing, err = s.userRepository.FindFullById(ctx, userID); err != nil {
+			return err
+		}
 	}
 	if existing.GetActive() == active {
 		return nil
