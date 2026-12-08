@@ -209,6 +209,7 @@ func (a *Application) wire(opts Options) error {
 	// No WalkerInviter yet: inviting an email without an account answers
 	// "invitations unavailable" (503) until the invitation flow is wired.
 	accessUseCase := services.NewAccessService(accessStore, petStore, tagStore, users, recorder)
+	sharedUseCase := services.NewSharedService(accessStore, accessStore, petStore, photoStore, users, vaccineLoc)
 	a.Mailer = mailer.FromConfig(opts.Config, a.Logger)
 	mailerKind := "log"
 	if opts.Config.Notifications.SMTP.Host != "" {
@@ -296,6 +297,7 @@ func (a *Application) wire(opts Options) error {
 				Notifications:  notificationUseCase,
 				Access:         accessUseCase,
 				AccessLimiter:  accessLimiter,
+				Shared:         sharedUseCase,
 				PublicBaseURL:  opts.Config.Public.BaseURL,
 				VisitorPepper:  []byte(opts.Config.Public.VisitorPepper),
 			})
@@ -451,6 +453,7 @@ type routeDeps struct {
 	Notifications  core.NotificationUseCase
 	Access         core.AccessUseCase
 	AccessLimiter  ports.LoginLimiter
+	Shared         core.SharedUseCase
 	PublicBaseURL  string
 	VisitorPepper  []byte
 }
@@ -488,6 +491,7 @@ func registerRoutes(r *gin.Engine, deps routeDeps) {
 	controller.NewTagAdminController(deps.Authz, deps.Tags, deps.PublicBaseURL, r).RunController()
 	controller.NewPublicTagController(deps.PublicTags, deps.PublicLimiter, deps.OriginResolver, deps.VisitorPepper, r).RunController()
 	controller.NewAccessController(deps.Authz, deps.Access, deps.AccessLimiter, r).RunController()
+	controller.NewSharedController(deps.Authz, deps.Shared, r).RunController()
 }
 
 func (a *Application) wireOIDC(

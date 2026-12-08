@@ -2,7 +2,9 @@ package domain
 
 import (
 	"errors"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // AccessRequestCooldown is how long a vet must wait to request the same pet
@@ -54,6 +56,19 @@ func (p Profile) IsVerifiedVet() bool {
 	return p.AccountType == AccountVet && p.VerifiedAt != nil
 }
 
+// Walker comment limits (spec 10.3): each comment holds at most
+// MaxWalkerCommentLength characters and a walker leaves at most
+// MaxWalkerCommentsPerDay per pet per day (Chile time). The owner sees the
+// latest MaxWalkerCommentsListed comments of the last WalkerCommentWindow.
+const (
+	MaxWalkerCommentLength  = 500
+	MaxWalkerCommentsPerDay = 20
+	MaxWalkerCommentsListed = 50
+	WalkerCommentWindow     = 30 * 24 * time.Hour
+	// MaxWalkerNameLength mirrors pet_walker_comments.walker_name.
+	MaxWalkerNameLength = 120
+)
+
 // WalkerComment is a note a walker leaves on a pet's record. The walker name
 // is stored with the comment so it survives account deletion.
 type WalkerComment struct {
@@ -63,6 +78,28 @@ type WalkerComment struct {
 	WalkerName string
 	Body       string
 	CreatedAt  time.Time
+}
+
+// SharedPetView is a pet as a vet or walker with active access sees it. Kind
+// selects the field allowlist (access.Fields); Pet holds the whole record and
+// must only be exposed through that allowlist.
+type SharedPetView struct {
+	Pet  Pet
+	Kind AccountType
+}
+
+// NormalizeWalkerComment trims a comment and checks it holds 1 to
+// MaxWalkerCommentLength characters. It returns a *PetValidationError on
+// field "body" (code required or length).
+func NormalizeWalkerComment(raw string) (string, error) {
+	body := strings.TrimSpace(raw)
+	switch n := utf8.RuneCountInString(body); {
+	case n == 0:
+		return "", &PetValidationError{Issues: []PetFieldIssue{{Field: "body", Code: "required"}}}
+	case n > MaxWalkerCommentLength:
+		return "", &PetValidationError{Issues: []PetFieldIssue{{Field: "body", Code: "length"}}}
+	}
+	return body, nil
 }
 
 var (
