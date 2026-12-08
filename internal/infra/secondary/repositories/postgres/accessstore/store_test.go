@@ -127,6 +127,37 @@ func TestAccessStore_GetProfileDefaultsToOwnerAndUpsert(t *testing.T) {
 	}
 }
 
+func TestAccessStore_ProfileSignupStateIsSetOnCreateOnly(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	id := f.user(t, "access-profile-signup@example.test")
+
+	got, err := f.store.UpsertProfile(ctx, domain.Profile{UserID: id, AccountType: domain.AccountWalker, SignupState: domain.SignupPendingEmail})
+	if err != nil || got.SignupState != domain.SignupPendingEmail {
+		t.Fatalf("created profile = %+v, %v", got, err)
+	}
+	// A later upsert with another (or no) state keeps the stored one.
+	got, err = f.store.UpsertProfile(ctx, domain.Profile{UserID: id, AccountType: domain.AccountWalker, SignupState: domain.SignupVerified})
+	if err != nil || got.SignupState != domain.SignupPendingEmail {
+		t.Fatalf("updated profile = %+v, %v", got, err)
+	}
+	got, err = f.store.UpsertProfile(ctx, domain.Profile{UserID: id, AccountType: domain.AccountWalker})
+	if err != nil || got.SignupState != domain.SignupPendingEmail {
+		t.Fatalf("updated profile without state = %+v, %v", got, err)
+	}
+
+	// Profiles created by the admin flow have no signup state.
+	other := f.user(t, "access-profile-nosignup@example.test")
+	got, err = f.store.UpsertProfile(ctx, domain.Profile{UserID: other, AccountType: domain.AccountVet, ProfessionalName: "Dr. X", Clinic: "C"})
+	if err != nil || got.SignupState != "" {
+		t.Fatalf("admin profile = %+v, %v", got, err)
+	}
+	var stored *string
+	if err := f.pool.QueryRow(ctx, `SELECT signup_state FROM public.user_profiles WHERE user_id = $1::uuid`, other).Scan(&stored); err != nil || stored != nil {
+		t.Fatalf("stored signup_state = %v, %v", stored, err)
+	}
+}
+
 func TestAccessStore_UniqueActivePerPetUser(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
