@@ -455,3 +455,38 @@ func TestInvite_AcceptedWalkerDeactivatedCannotBeReinvited(t *testing.T) {
 		t.Fatalf("mails=%d", len(f.mail.sent))
 	}
 }
+
+func TestInvite_EmailMatchesExistingAccountIgnoringCase(t *testing.T) {
+	t.Parallel()
+	f := newInvitationFixture(t)
+	ctx := context.Background()
+	before := len(f.users.byID)
+	// ana@ex.com is an owner: a differently cased invite must reach that
+	// account (409) instead of creating a second, walker, account.
+	for _, email := range []string{"Ana@EX.COM", "  ana@Ex.com "} {
+		if err := f.access.InviteWalker(ctx, accOwnerA, accPetA, email); !errors.Is(err, domain.ErrEmailOtherAccountType) {
+			t.Fatalf("%q err=%v, want ErrEmailOtherAccountType", email, err)
+		}
+	}
+	if _, _, err := f.svc.EnsureWalker(ctx, "Beto@Ex.Com", "Ana", "Luna"); !errors.Is(err, domain.ErrEmailOtherAccountType) {
+		t.Fatalf("EnsureWalker err=%v", err)
+	}
+	if len(f.users.byID) != before || len(f.store.rows) != 0 || len(f.mail.sent) != 0 {
+		t.Fatalf("users %d->%d rows=%v mails=%d, want nothing created", before, len(f.users.byID), f.store.rows, len(f.mail.sent))
+	}
+
+	// A new walker is stored lowercased, and a re-invite in another case
+	// reuses it.
+	if err := f.access.InviteWalker(ctx, accOwnerA, accPetA, "Paula@Ex.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.access.InviteWalker(ctx, accOwnerA, accPetA, "PAULA@ex.COM"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.users.byID) != before+1 {
+		t.Fatalf("users %d->%d, want exactly one new walker", before, len(f.users.byID))
+	}
+	if u, _ := f.users.FindByEmail(ctx, "paula@ex.com"); u.GetId() == "" {
+		t.Fatal("new walker email was not stored lowercased")
+	}
+}

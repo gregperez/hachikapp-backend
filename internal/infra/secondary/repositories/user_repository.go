@@ -112,6 +112,18 @@ func (repository *UserRepository) FindByEmail(ctx context.Context, email string)
 	return toUserDomain(userDTO), nil
 }
 
+// FindByEmailFold is FindByEmail ignoring letter case.
+func (repository *UserRepository) FindByEmailFold(ctx context.Context, email string) (domain.User, error) {
+	userDTO, err := repository.userDao.FindByEmailFold(ctx, email)
+	if err != nil {
+		return domain.User{}, fmt.Errorf("find user by email: %w", err)
+	}
+	if userDTO.Id == "" {
+		return domain.User{}, nil
+	}
+	return toUserDomain(userDTO), nil
+}
+
 func (repository *UserRepository) FindFullById(ctx context.Context, id string) (domain.User, error) {
 	user, err := repository.userDao.FindById(ctx, id)
 	if err != nil {

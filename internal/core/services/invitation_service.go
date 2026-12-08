@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	authBasePorts "github.com/WilsonSayago/authBase/v4/core/port"
@@ -67,6 +68,7 @@ func (s *InvitationService) WithClock(now func() time.Time) *InvitationService {
 // nothing is created. When the email cannot be sent the account and token are
 // kept and the error is returned: inviting again renews the link.
 func (s *InvitationService) EnsureWalker(ctx context.Context, email, ownerName, petName string) (string, bool, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
 	if id, err := s.existingWalker(ctx, email); err != nil || id != "" {
 		if err != nil {
 			return "", false, err
@@ -147,7 +149,7 @@ func (s *InvitationService) Accept(ctx context.Context, token, password string) 
 // existingWalker returns the id of the walker account with email, "" when
 // the email has no account, or domain.ErrEmailOtherAccountType.
 func (s *InvitationService) existingWalker(ctx context.Context, email string) (string, error) {
-	user, err := s.users.FindByEmail(ctx, email)
+	user, err := s.users.FindByEmailFold(ctx, email)
 	if err != nil {
 		return "", fmt.Errorf("find invited user: %w", err)
 	}

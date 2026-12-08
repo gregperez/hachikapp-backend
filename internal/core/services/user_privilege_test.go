@@ -3,6 +3,7 @@ package services_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -90,6 +91,16 @@ func (m *memUsers) FindByEmail(ctx context.Context, email string) (domain.User, 
 	defer m.mu.Unlock()
 	for _, u := range m.byID {
 		if u.GetEmail() == email {
+			return u, nil
+		}
+	}
+	return domain.User{}, nil
+}
+func (m *memUsers) FindByEmailFold(ctx context.Context, email string) (domain.User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, u := range m.byID {
+		if strings.EqualFold(u.GetEmail(), email) {
 			return u, nil
 		}
 	}

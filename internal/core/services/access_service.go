@@ -143,7 +143,7 @@ func (s *AccessService) InviteWalker(ctx context.Context, ownerID, petID, email 
 	if !ok {
 		return &domain.PetValidationError{Issues: []domain.PetFieldIssue{{Field: "email", Code: "format"}}}
 	}
-	existing, err := s.users.FindByEmail(ctx, email)
+	existing, err := s.users.FindByEmailFold(ctx, email)
 	if err != nil {
 		return fmt.Errorf("find invited user: %w", err)
 	}
@@ -356,10 +356,11 @@ func (s *AccessService) entry(ctx context.Context, row domain.PetAccess) (domain
 	return entry, nil
 }
 
-// normalizeInviteEmail trims the address and accepts only a bare address
+// normalizeInviteEmail trims and lowercases the address (one inbox, one
+// account, whatever case the owner typed) and accepts only a bare address
 // (no display name), at most maxEmailLen long.
 func normalizeInviteEmail(raw string) (string, bool) {
-	email := strings.TrimSpace(raw)
+	email := strings.ToLower(strings.TrimSpace(raw))
 	if email == "" || len(email) > maxEmailLen {
 		return "", false
 	}
