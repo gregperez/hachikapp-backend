@@ -29,6 +29,7 @@ type AccessService struct {
 	users   ports.UserPort
 	audit   ports.AccessAuditor
 	inviter ports.WalkerInviter
+	renewer ports.PendingInvitationRenewer
 	now     func() time.Time
 }
 
@@ -50,6 +51,13 @@ func NewAccessService(access ports.AccessPort, pets ports.PetPort, tags ports.Ta
 // WithWalkerInviter sets who creates and invites new walker accounts.
 func (s *AccessService) WithWalkerInviter(inviter ports.WalkerInviter) *AccessService {
 	s.inviter = inviter
+	return s
+}
+
+// WithInvitationRenewer sets who re-sends the invitation of a walker account
+// that has not accepted it yet, when that walker is invited again.
+func (s *AccessService) WithInvitationRenewer(renewer ports.PendingInvitationRenewer) *AccessService {
+	s.renewer = renewer
 	return s
 }
 
@@ -165,6 +173,21 @@ func (s *AccessService) InviteWalker(ctx context.Context, ownerID, petID, email 
 	}
 	if profile.AccountType != domain.AccountWalker {
 		return domain.ErrEmailOtherAccountType
+	}
+	if notify != nil && s.renewer != nil {
+		// A walker who never set a password gets a fresh link (the email tells
+		// about the access) instead of a bell they cannot see.
+		owner, err := s.users.FindById(ctx, ownerID)
+		if err != nil {
+			return fmt.Errorf("find owner: %w", err)
+		}
+		renewed, err := s.renewer.RenewPendingInvitation(ctx, walkerID, email, owner.GetName(), pet.Name)
+		if err != nil {
+			return err
+		}
+		if renewed {
+			notify = nil
+		}
 	}
 	granted, err := s.access.Grant(ctx, pet.ID, walkerID, domain.AccountWalker, s.now(), notify)
 	if err != nil {

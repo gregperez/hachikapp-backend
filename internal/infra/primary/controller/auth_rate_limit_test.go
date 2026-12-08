@@ -17,11 +17,13 @@ import (
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/ratelimit"
 )
 
-type rateAuthUC struct{}
+// rateAuthUC accepts the password "accepted" and answers with access, a real
+// access token (the login response reads its subject).
+type rateAuthUC struct{ access string }
 
-func (rateAuthUC) Login(_ context.Context, _, password string) (string, string, error) {
+func (r rateAuthUC) Login(_ context.Context, _, password string) (string, string, error) {
 	if password == "accepted" {
-		return "access", "refresh", nil
+		return r.access, "refresh", nil
 	}
 	return "", "", authBaseCore.ErrInvalidCredentials
 }
@@ -173,8 +175,13 @@ func rateLimitController(
 	if err != nil {
 		t.Fatal(err)
 	}
+	access, minted := mintAccessToken(t)
+	if tokens == nil {
+		tokens = minted
+	}
 	return &AuthController{
-		authenticationService: rateAuthUC{},
+		authenticationService: rateAuthUC{access: access},
+		userService:           &profileUsers{},
 		tokens:                tokens,
 		limiter:               limiter,
 		originResolver:        resolver,

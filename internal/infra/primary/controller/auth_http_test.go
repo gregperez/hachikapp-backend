@@ -196,6 +196,20 @@ func logoutJWT() properties.Jwt {
 
 func mintRefreshToken(t *testing.T) (refresh string, tm *authBaseServices.TokenManager) {
 	t.Helper()
+	_, refresh, tm = mintTokens(t)
+	return refresh, tm
+}
+
+// mintAccessToken returns an access token for user u1 and a TokenManager
+// that parses it.
+func mintAccessToken(t *testing.T) (access string, tm *authBaseServices.TokenManager) {
+	t.Helper()
+	access, _, tm = mintTokens(t)
+	return access, tm
+}
+
+func mintTokens(t *testing.T) (access, refresh string, tm *authBaseServices.TokenManager) {
+	t.Helper()
 	jwtCfg := logoutJWT()
 	id := newMemIdentity()
 	store := newMemRefresh()
@@ -209,7 +223,7 @@ func mintRefreshToken(t *testing.T) (refresh string, tm *authBaseServices.TokenM
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, refresh, err = svc.Login(context.Background(), "u@example.com", "correct-horse-battery")
+	access, refresh, err = svc.Login(context.Background(), "u@example.com", "correct-horse-battery")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +231,7 @@ func mintRefreshToken(t *testing.T) (refresh string, tm *authBaseServices.TokenM
 	if err != nil {
 		t.Fatal(err)
 	}
-	return refresh, tm
+	return access, refresh, tm
 }
 
 func TestLogoutPropagatesRevokeInfrastructureError(t *testing.T) {

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/gregperez/hachikapp-backend/internal/core"
@@ -91,7 +92,7 @@ func (authC *AuthController) RunController() {
 // @Accept json
 // @Produce json
 // @Param loginData body auth.LoginRequestDto true "Login credentials"
-// @Success 200 {object} dto.ResponseDto{data=dto.AuthDto} "Tokens"
+// @Success 200 {object} dto.ResponseDto{data=dto.LoginDto} "Tokens, account type and vet verification"
 // @Failure 400 {object} httpapi.Problem "Malformed JSON or empty body"
 // @Failure 401 {object} httpapi.Problem "Invalid credentials"
 // @Failure 429 {object} httpapi.Problem "Authentication rate limit exceeded"
@@ -119,15 +120,34 @@ func (authC *AuthController) Login() gin.HandlerFunc {
 		if !authC.reset(c, ports.LoginLimitAccount, accountKey) {
 			return
 		}
+		profile, err := authC.signedInProfile(c, token)
+		if err != nil {
+			httpapi.WriteProblem(c, httpapi.MapError(err, httpapi.RequestID(c)))
+			return
+		}
 		c.JSON(http.StatusOK, dto.ResponseDto{
 			Status:  http.StatusOK,
 			Message: "Ok",
-			Data: dto.AuthDto{
+			Data: dto.LoginDto{
 				AccessToken:  token,
 				RefreshToken: refreshToken,
+				AccountType:  string(profile.AccountType),
+				Verified:     profile.IsVerifiedVet(),
 			},
 		})
 	}
+}
+
+// signedInProfile returns the account profile of the user the access token
+// was just issued to.
+func (authC *AuthController) signedInProfile(c *gin.Context, accessToken string) (domain.Profile, error) {
+	claims, err := authC.tokens.ParseAccess(accessToken)
+	if err != nil {
+		// Not wrapped: a token we just issued failing to parse is a server
+		// fault (500), not the client's invalid credentials.
+		return domain.Profile{}, fmt.Errorf("parse issued access token: %v", err)
+	}
+	return authC.userService.ProfileOf(c.Request.Context(), claims.Subject)
 }
 
 // RefreshToken godoc

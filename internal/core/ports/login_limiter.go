@@ -29,6 +29,10 @@ const (
 	// AccessWalkerInviteLimit caps walker invitations per owner account, so the
 	// distinct answers for other account types cannot be used to enumerate emails.
 	AccessWalkerInviteLimit LoginLimitScope = "access_walker_invite"
+
+	// InvitationAcceptLimit caps anonymous walker invitation acceptances per
+	// client IP, so invitation tokens cannot be guessed at speed.
+	InvitationAcceptLimit LoginLimitScope = "invitation_accept"
 )
 
 // LoginLimitResult reports whether a request may proceed.
