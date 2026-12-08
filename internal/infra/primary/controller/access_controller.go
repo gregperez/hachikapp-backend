@@ -169,7 +169,7 @@ func (ac *AccessController) ListForPet() gin.HandlerFunc {
 
 // InviteWalker godoc
 // @Summary Give a walker access to one of my pets
-// @Description An email that already belongs to a walker gets access at once. A new email gets a walker account and an invitation to create its password (503 while invitations are unavailable). An email of another account type answers 409. 20 invitations per hour per owner.
+// @Description An email that already belongs to a walker gets access at once. A new email gets a walker account and an invitation to create its password (503 while invitations are unavailable). An email of another account type, or of a walker account an administrator deactivated, answers 409. A walker who has not accepted an earlier invitation gets a fresh link (older links stop working). 20 invitations per hour per owner.
 // @Tags Access
 // @Security BearerAuth
 // @Accept json
@@ -291,6 +291,8 @@ func writeAccessError(c *gin.Context, err error) {
 		httpapi.WriteProblem(c, httpapi.Conflict("The owner rejected a recent request for this pet; try again later", requestID))
 	case errors.Is(err, domain.ErrEmailOtherAccountType):
 		httpapi.WriteProblem(c, httpapi.Conflict("This email already belongs to another account type", requestID))
+	case errors.Is(err, domain.ErrInvitedAccountDisabled):
+		httpapi.WriteProblem(c, httpapi.Conflict("This walker account is deactivated and cannot be invited", requestID))
 	case errors.Is(err, domain.ErrInvitationsUnavailable):
 		httpapi.WriteProblem(c, httpapi.ServiceUnavailable("Walker invitations are not available yet", requestID))
 	default:

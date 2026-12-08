@@ -199,6 +199,7 @@ func TestAccessHTTP_ErrorMapping(t *testing.T) {
 		{"unknown tag", func(s *stubAccessUC) { s.tagErr = domain.ErrNotFound }, http.MethodPost, "/v1/access/requests/by-tag", `{"code":"K7M2Q9XR4P"}`, http.StatusNotFound},
 		{"missing code", func(*stubAccessUC) {}, http.MethodPost, "/v1/access/requests/by-tag", `{}`, http.StatusUnprocessableEntity},
 		{"other type", func(s *stubAccessUC) { s.invErr = domain.ErrEmailOtherAccountType }, http.MethodPost, "/v1/pets/" + testPetID + "/access/walkers", `{"email":"vera@example.com"}`, http.StatusConflict},
+		{"deactivated walker", func(s *stubAccessUC) { s.invErr = domain.ErrInvitedAccountDisabled }, http.MethodPost, "/v1/pets/" + testPetID + "/access/walkers", `{"email":"paula@example.com"}`, http.StatusConflict},
 		{"no inviter", func(s *stubAccessUC) { s.invErr = domain.ErrInvitationsUnavailable }, http.MethodPost, "/v1/pets/" + testPetID + "/access/walkers", `{"email":"new@example.com"}`, http.StatusServiceUnavailable},
 		{"bad email", func(*stubAccessUC) {}, http.MethodPost, "/v1/pets/" + testPetID + "/access/walkers", `{"email":"nope"}`, http.StatusUnprocessableEntity},
 		{"suspended vet", func(s *stubAccessUC) { s.decideErr = domain.ErrVetSuspended }, http.MethodPost, "/v1/access/" + testAccessID + "/approve", "", http.StatusConflict},

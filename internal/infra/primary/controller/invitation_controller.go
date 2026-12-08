@@ -43,10 +43,11 @@ func (ic *InvitationController) RunController() {
 	if ic.invitations == nil {
 		return
 	}
-	ic.r.POST("/v1/invitations/:token/accept", invitationHeaders, ic.Accept())
+	ic.r.POST("/v1/invitations/accept", invitationHeaders, ic.Accept())
 }
 
-// invitationHeaders keeps the token out of caches and Referer headers.
+// invitationHeaders keeps the response out of caches and the page URL (which
+// holds the token on the front end) out of Referer headers.
 func invitationHeaders(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("Referrer-Policy", "no-referrer")
@@ -55,17 +56,16 @@ func invitationHeaders(c *gin.Context) {
 
 // Accept godoc
 // @Summary Accept a walker invitation
-// @Description No login. Sets the password of the walker account created by an owner's invitation and activates it; the link works once and for 7 days. An unknown, expired or used token gets the same 404. Rate limited per IP (10/hour).
+// @Description No login. Sets the password of the walker account created by an owner's invitation and activates it; the token (from the link <frontend>/invitacion/<token>) goes in the body, never in the URL, and works once and for 7 days. An unknown, expired, used or revoked token gets the same 404. Rate limited per IP (10/hour).
 // @Tags Invitations
 // @Accept json
-// @Param token path string true "Token from the invitation link"
-// @Param body body auth.AcceptInvitationRequest true "New password"
+// @Param body body auth.AcceptInvitationRequest true "Invitation token and new password"
 // @Success 204
 // @Failure 400 {object} httpapi.Problem
 // @Failure 404 {object} httpapi.Problem "Unknown, expired or used invitation"
 // @Failure 422 {object} httpapi.Problem "Password outside the policy"
 // @Failure 429 {object} httpapi.Problem
-// @Router /v1/invitations/{token}/accept [post]
+// @Router /v1/invitations/accept [post]
 func (ic *InvitationController) Accept() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if !allowRate(c, ic.limiter, ports.InvitationAcceptLimit, domain.KeyedHash(ic.pepper, ic.clientIP(c)), publicRateLimitedDetail) {
@@ -75,7 +75,7 @@ func (ic *InvitationController) Accept() gin.HandlerFunc {
 		if !bindPublic(c, &req) {
 			return
 		}
-		err := ic.invitations.Accept(c.Request.Context(), c.Param("token"), req.Password)
+		err := ic.invitations.Accept(c.Request.Context(), req.Token, req.Password)
 		switch {
 		case err == nil:
 			c.Status(http.StatusNoContent)

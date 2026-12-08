@@ -209,3 +209,101 @@ func TestInvitationStore_RenewPendingInvalidatesOldLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestInvitationStore_RevokedInvitationCannotBeAcceptedNorRenewed(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	cleanupEmail(t, pool, "inv-revoke@ex.com")
+	id, err := s.CreateWalker(ctx, "inv-revoke", "inv-revoke@ex.com", "hash-revoke", now.Add(domain.InvitationTTL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An expired, unused invitation is revoked too.
+	if _, err := pool.Exec(ctx, `INSERT INTO public.account_invitations (user_id, token_hash, expires_at)
+VALUES ($1::uuid, 'hash-revoke-old', $2)`, id, now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RevokeOpen(ctx, id, now); err != nil {
+		t.Fatal(err)
+	}
+	var revoked int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM public.account_invitations WHERE user_id = $1::uuid AND revoked_at IS NOT NULL`, id).Scan(&revoked); err != nil || revoked != 2 {
+		t.Fatalf("revoked=%d err=%v", revoked, err)
+	}
+	if _, err := s.FindValid(ctx, "hash-revoke", now); !errors.Is(err, domain.ErrInvitationInvalid) {
+		t.Fatalf("FindValid err=%v", err)
+	}
+	if _, err := s.Accept(ctx, "hash-revoke", "$argon2id$x", now); !errors.Is(err, domain.ErrInvitationInvalid) {
+		t.Fatalf("Accept err=%v", err)
+	}
+	if renewed, err := s.RenewPending(ctx, id, "hash-revoke-2", now.Add(domain.InvitationTTL), now); !errors.Is(err, domain.ErrInvitedAccountDisabled) || renewed {
+		t.Fatalf("RenewPending=%v err=%v, want ErrInvitedAccountDisabled", renewed, err)
+	}
+	a := load(t, pool, id)
+	if a.active || a.password != invitationstore.UnusablePassword || a.invitations != 2 {
+		t.Fatalf("account=%+v", a)
+	}
+	// Unknown or malformed ids are a no-op.
+	for _, other := range []string{"00000000-0000-4000-8000-000000000000", "not-a-uuid"} {
+		if err := s.RevokeOpen(ctx, other, now); err != nil {
+			t.Fatalf("RevokeOpen(%s) err=%v", other, err)
+		}
+	}
+}
+
+func TestInvitationStore_AcceptNeverOverwritesARealPassword(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	cleanupEmail(t, pool, "inv-real@ex.com")
+	id, err := s.CreateWalker(ctx, "inv-real", "inv-real@ex.com", "hash-real", now.Add(domain.InvitationTTL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The account got a real password some other way (still inactive).
+	if _, err := pool.Exec(ctx, `UPDATE public.users SET password = '$argon2id$real' WHERE id = $1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Accept(ctx, "hash-real", "$argon2id$attacker", now); !errors.Is(err, domain.ErrInvitationInvalid) {
+		t.Fatalf("Accept err=%v", err)
+	}
+	a := load(t, pool, id)
+	if a.password != "$argon2id$real" || a.active || a.acceptedCount != 0 {
+		t.Fatalf("account=%+v, want password, state and token untouched", a)
+	}
+	// Same for an active account with the marker (an admin activated it by hand).
+	if _, err := pool.Exec(ctx, `UPDATE public.users SET password = $2, active = true WHERE id = $1::uuid`, id, invitationstore.UnusablePassword); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Accept(ctx, "hash-real", "$argon2id$attacker", now); !errors.Is(err, domain.ErrInvitationInvalid) {
+		t.Fatalf("Accept on active err=%v", err)
+	}
+	if a := load(t, pool, id); a.password != invitationstore.UnusablePassword {
+		t.Fatalf("account=%+v", a)
+	}
+}
+
+func TestInvitationStore_DeactivatedAcceptedWalkerIsNotRenewed(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	cleanupEmail(t, pool, "inv-deact@ex.com")
+	id, err := s.CreateWalker(ctx, "inv-deact", "inv-deact@ex.com", "hash-deact", now.Add(domain.InvitationTTL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Accept(ctx, "hash-deact", "$argon2id$ok", now); err != nil {
+		t.Fatal(err)
+	}
+	// Active accepted walker: nothing to renew, no error.
+	if renewed, err := s.RenewPending(ctx, id, "hash-deact-2", now.Add(domain.InvitationTTL), now); err != nil || renewed {
+		t.Fatalf("active RenewPending=%v err=%v", renewed, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE public.users SET active = false WHERE id = $1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	if renewed, err := s.RenewPending(ctx, id, "hash-deact-3", now.Add(domain.InvitationTTL), now); !errors.Is(err, domain.ErrInvitedAccountDisabled) || renewed {
+		t.Fatalf("deactivated RenewPending=%v err=%v", renewed, err)
+	}
+	if a := load(t, pool, id); a.invitations != 1 {
+		t.Fatalf("invitations=%d", a.invitations)
+	}
+}

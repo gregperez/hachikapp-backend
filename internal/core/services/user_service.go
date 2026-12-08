@@ -19,6 +19,7 @@ type UserService struct {
 	audit          ports.PrivilegeAuditor
 	passwords      domain.PasswordBlocklist
 	access         ports.AccessPort
+	invitations    ports.InvitationRevoker
 	now            func() time.Time
 }
 
@@ -57,6 +58,13 @@ func NewUserService(
 // WithAccess enables account profiles (vet accounts and verification).
 func (s *UserService) WithAccess(access ports.AccessPort) *UserService {
 	s.access = access
+	return s
+}
+
+// WithInvitations makes deactivating an account also revoke its unaccepted
+// walker invitations, so the invitation cannot reactivate it.
+func (s *UserService) WithInvitations(invitations ports.InvitationRevoker) *UserService {
+	s.invitations = invitations
 	return s
 }
 
@@ -358,6 +366,14 @@ func (s *UserService) SetActive(ctx context.Context, actorID, userID string, act
 	existing, err := s.userRepository.FindFullById(ctx, userID)
 	if err != nil {
 		return err
+	}
+	if !active && s.invitations != nil {
+		// Revoke first, even when the account is already inactive (an invited
+		// walker who never accepted): if this fails nothing is deactivated, and
+		// a pending invitation can never turn the account back on afterwards.
+		if err := s.invitations.RevokeOpen(ctx, userID, s.now().UTC()); err != nil {
+			return fmt.Errorf("revoke invitations: %w", err)
+		}
 	}
 	if existing.GetActive() == active {
 		return nil

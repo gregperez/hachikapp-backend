@@ -45,7 +45,7 @@ func invitationEngine(t *testing.T, uc *stubInvitations, limit int) *gin.Engine 
 
 func TestInvitationHTTP_AcceptIsPublic(t *testing.T) {
 	uc := &stubInvitations{}
-	w := doPet(invitationEngine(t, uc, 10), http.MethodPost, "/v1/invitations/tok-1/accept", `{"password":"Paseos-Largos-2026"}`, "application/json")
+	w := doPet(invitationEngine(t, uc, 10), http.MethodPost, "/v1/invitations/accept", `{"token":"tok-1","password":"Paseos-Largos-2026"}`, "application/json")
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
 	}
@@ -57,6 +57,14 @@ func TestInvitationHTTP_AcceptIsPublic(t *testing.T) {
 	}
 }
 
+func TestInvitationHTTP_TokenInPathIsNotARoute(t *testing.T) {
+	uc := &stubInvitations{}
+	w := doPet(invitationEngine(t, uc, 10), http.MethodPost, "/v1/invitations/tok-1/accept", `{"password":"Paseos-Largos-2026"}`, "application/json")
+	if w.Code != http.StatusNotFound || uc.calls != 0 {
+		t.Fatalf("code=%d calls=%d", w.Code, uc.calls)
+	}
+}
+
 func TestInvitationHTTP_InvalidTokenAnswersOneProblem(t *testing.T) {
 	// Unknown, expired and used tokens all surface as ErrInvitationInvalid,
 	// which is one fixed 404 problem.
@@ -64,7 +72,7 @@ func TestInvitationHTTP_InvalidTokenAnswersOneProblem(t *testing.T) {
 	engine := invitationEngine(t, uc, 10)
 	var first string
 	for i := 0; i < 2; i++ {
-		w := doPet(engine, http.MethodPost, "/v1/invitations/tok-x/accept", `{"password":"Paseos-Largos-2026"}`, "application/json")
+		w := doPet(engine, http.MethodPost, "/v1/invitations/accept", `{"token":"tok-x","password":"Paseos-Largos-2026"}`, "application/json")
 		p := decodeProblem(t, w)
 		if w.Code != http.StatusNotFound || p.Code != httpapi.CodeNotFound {
 			t.Fatalf("code=%d problem=%+v", w.Code, p)
@@ -86,15 +94,16 @@ func TestInvitationHTTP_ErrorMapping(t *testing.T) {
 		status int
 		calls  int
 	}{
-		{"weak password", domain.ErrWeakPassword, `{"password":"short"}`, http.StatusUnprocessableEntity, 1},
-		{"missing password", nil, `{}`, http.StatusUnprocessableEntity, 0},
-		{"unknown field", nil, `{"password":"x","email":"a@b.c"}`, http.StatusBadRequest, 0},
-		{"internal", errors.New("db down"), `{"password":"Paseos-Largos-2026"}`, http.StatusInternalServerError, 1},
+		{"weak password", domain.ErrWeakPassword, `{"token":"t","password":"short"}`, http.StatusUnprocessableEntity, 1},
+		{"missing password", nil, `{"token":"t"}`, http.StatusUnprocessableEntity, 0},
+		{"missing token", nil, `{"password":"Paseos-Largos-2026"}`, http.StatusUnprocessableEntity, 0},
+		{"unknown field", nil, `{"token":"t","password":"x","email":"a@b.c"}`, http.StatusBadRequest, 0},
+		{"internal", errors.New("db down"), `{"token":"t","password":"Paseos-Largos-2026"}`, http.StatusInternalServerError, 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			uc := &stubInvitations{err: tc.err}
-			w := doPet(invitationEngine(t, uc, 10), http.MethodPost, "/v1/invitations/tok/accept", tc.body, "application/json")
+			w := doPet(invitationEngine(t, uc, 10), http.MethodPost, "/v1/invitations/accept", tc.body, "application/json")
 			if w.Code != tc.status || uc.calls != tc.calls {
 				t.Fatalf("code=%d calls=%d body=%s", w.Code, uc.calls, w.Body.String())
 			}
@@ -109,11 +118,11 @@ func TestInvitationHTTP_RateLimitedPerIP(t *testing.T) {
 	uc := &stubInvitations{err: domain.ErrInvitationInvalid}
 	engine := invitationEngine(t, uc, 3)
 	for i := 0; i < 3; i++ {
-		if w := doPet(engine, http.MethodPost, "/v1/invitations/t/accept", `{"password":"x"}`, "application/json"); w.Code != http.StatusNotFound {
+		if w := doPet(engine, http.MethodPost, "/v1/invitations/accept", `{"token":"t","password":"x"}`, "application/json"); w.Code != http.StatusNotFound {
 			t.Fatalf("attempt %d code=%d", i, w.Code)
 		}
 	}
-	w := doPet(engine, http.MethodPost, "/v1/invitations/t/accept", `{"password":"x"}`, "application/json")
+	w := doPet(engine, http.MethodPost, "/v1/invitations/accept", `{"token":"t","password":"x"}`, "application/json")
 	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" {
 		t.Fatalf("code=%d headers=%v", w.Code, w.Header())
 	}

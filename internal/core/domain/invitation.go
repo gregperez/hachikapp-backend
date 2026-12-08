@@ -20,6 +20,11 @@ const invitationTokenBytes = 32
 // answer) so a link cannot be probed.
 var ErrInvitationInvalid = errors.New("invitation is invalid or expired")
 
+// ErrInvitedAccountDisabled is returned when an owner invites the email of a
+// walker account an administrator deactivated (maps to HTTP 409). No new
+// invitation is issued for it.
+var ErrInvitedAccountDisabled = errors.New("walker account is deactivated")
+
 // Invitation is a pending walker invitation as the acceptance flow sees it:
 // the invited account and the data the password policy checks against.
 type Invitation struct {

@@ -51,12 +51,15 @@ CREATE INDEX pet_walker_comments_walker_idx ON public.pet_walker_comments (walke
 CREATE INDEX pet_walker_comments_created_idx ON public.pet_walker_comments (created_at);
 
 -- One-use walker invitation; only the hash of the token is stored.
+-- revoked_at is set when an administrator deactivates the invited account:
+-- the invitation can no longer be accepted nor renewed.
 CREATE TABLE public.account_invitations (
     id uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id uuid NOT NULL REFERENCES public.users (id) ON DELETE CASCADE,
     token_hash varchar(64) NOT NULL,
     expires_at timestamptz NOT NULL,
     used_at timestamptz,
+    revoked_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now()
 );
 

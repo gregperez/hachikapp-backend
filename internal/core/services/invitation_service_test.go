@@ -17,8 +17,9 @@ import (
 )
 
 // memInvitations mirrors invitationstore: an invited account is an inactive
-// walker; a token is valid while unused and unexpired; renewing expires the
-// open tokens; accepting uses the token, expires the others and activates.
+// walker with no password; a token is valid while unused, unrevoked and
+// unexpired; renewing expires the open tokens; accepting uses the token,
+// expires the others and activates; revoking marks unaccepted tokens for good.
 type memInvitations struct {
 	mu        sync.Mutex
 	users     *memUsers
@@ -32,6 +33,7 @@ type memInvitation struct {
 	userID, hash string
 	expires      time.Time
 	used         *time.Time
+	revoked      bool
 }
 
 func (m *memInvitations) CreateWalker(ctx context.Context, name, email, hash string, expires time.Time) (string, error) {
@@ -48,17 +50,27 @@ func (m *memInvitations) CreateWalker(ctx context.Context, name, email, hash str
 	return id, nil
 }
 
-func (m *memInvitations) RenewPending(_ context.Context, userID, hash string, expires, now time.Time) (bool, error) {
+func (m *memInvitations) RenewPending(ctx context.Context, userID, hash string, expires, now time.Time) (bool, error) {
+	u, err := m.users.FindById(ctx, userID)
+	if err != nil {
+		return false, nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if u.GetActive() {
+		return false, nil
+	}
 	invited := false
 	for _, r := range m.rows {
 		if r.userID == userID {
 			invited = true
-			if r.used != nil {
-				return false, nil
+			if r.used != nil || r.revoked {
+				return false, domain.ErrInvitedAccountDisabled
 			}
 		}
+	}
+	if _, hasPassword := m.passwords[userID]; hasPassword {
+		return false, domain.ErrInvitedAccountDisabled
 	}
 	if !invited {
 		return false, nil
@@ -66,6 +78,17 @@ func (m *memInvitations) RenewPending(_ context.Context, userID, hash string, ex
 	m.expireOpen(userID, now)
 	m.rows = append(m.rows, memInvitation{userID: userID, hash: hash, expires: expires})
 	return true, nil
+}
+
+func (m *memInvitations) RevokeOpen(_ context.Context, userID string, _ time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.rows {
+		if m.rows[i].userID == userID && m.rows[i].used == nil {
+			m.rows[i].revoked = true
+		}
+	}
+	return nil
 }
 
 func (m *memInvitations) expireOpen(userID string, now time.Time) {
@@ -78,7 +101,7 @@ func (m *memInvitations) expireOpen(userID string, now time.Time) {
 
 func (m *memInvitations) valid(hash string, now time.Time) int {
 	for i, r := range m.rows {
-		if r.hash == hash && r.used == nil && r.expires.After(now) {
+		if r.hash == hash && r.used == nil && !r.revoked && r.expires.After(now) {
 			return i
 		}
 	}
@@ -106,9 +129,14 @@ func (m *memInvitations) Accept(ctx context.Context, hash, passwordHash string, 
 		m.mu.Unlock()
 		return "", domain.ErrInvitationInvalid
 	}
+	id := m.rows[i].userID
+	_, hasPassword := m.passwords[id]
+	if u, _ := m.users.FindById(ctx, id); u.GetActive() || hasPassword {
+		m.mu.Unlock()
+		return "", domain.ErrInvitationInvalid
+	}
 	used := now
 	m.rows[i].used = &used
-	id := m.rows[i].userID
 	m.expireOpen(id, now)
 	if m.passwords == nil {
 		m.passwords = map[string]string{}
@@ -365,5 +393,65 @@ func TestRenderInvitationEmail(t *testing.T) {
 	}
 	if bytes.Contains([]byte(e.HTML), []byte("<b>")) {
 		t.Fatal("pet name not escaped in HTML")
+	}
+}
+
+func TestInvite_AdminDeactivatingPendingWalkerRevokesTheInvitation(t *testing.T) {
+	t.Parallel()
+	f := newInvitationFixture(t)
+	ctx := context.Background()
+	admin := services.NewUserService(f.users, passwordValidation{}, nil).WithInvitations(f.store)
+	if err := f.access.InviteWalker(ctx, accOwnerA, accPetA, "paula@ex.com"); err != nil {
+		t.Fatal(err)
+	}
+	token := tokenFrom(t, f.mail.last())
+	u, _ := f.users.FindByEmail(ctx, "paula@ex.com")
+	// The pending walker is already inactive: deactivating still revokes.
+	if err := admin.SetActive(ctx, accOwnerB, u.GetId(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.Accept(ctx, token, strongPassword); !errors.Is(err, domain.ErrInvitationInvalid) {
+		t.Fatalf("revoked token err=%v, want ErrInvitationInvalid", err)
+	}
+	mails := len(f.mail.sent)
+	for _, owner := range []struct{ id, pet string }{{accOwnerA, accPetA}, {accOwnerB, accPetB}} {
+		if err := f.access.InviteWalker(ctx, owner.id, owner.pet, "paula@ex.com"); !errors.Is(err, domain.ErrInvitedAccountDisabled) {
+			t.Fatalf("re-invite err=%v, want ErrInvitedAccountDisabled", err)
+		}
+	}
+	if _, _, err := f.svc.EnsureWalker(ctx, "paula@ex.com", "Ana", "Luna"); !errors.Is(err, domain.ErrInvitedAccountDisabled) {
+		t.Fatalf("EnsureWalker err=%v", err)
+	}
+	if len(f.mail.sent) != mails {
+		t.Fatal("a deactivated walker got a new link")
+	}
+	if rows := f.prof.rowsFor(u.GetId()); len(rows) != 1 {
+		t.Fatalf("access rows=%+v, want only the first grant", rows)
+	}
+	if got, _ := f.users.FindById(ctx, u.GetId()); got.GetActive() {
+		t.Fatal("account reactivated")
+	}
+}
+
+func TestInvite_AcceptedWalkerDeactivatedCannotBeReinvited(t *testing.T) {
+	t.Parallel()
+	f := newInvitationFixture(t)
+	ctx := context.Background()
+	admin := services.NewUserService(f.users, passwordValidation{}, nil).WithInvitations(f.store)
+	if err := f.access.InviteWalker(ctx, accOwnerA, accPetA, "paula@ex.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.Accept(ctx, tokenFrom(t, f.mail.last()), strongPassword); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := f.users.FindByEmail(ctx, "paula@ex.com")
+	if err := admin.SetActive(ctx, accOwnerB, u.GetId(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.access.InviteWalker(ctx, accOwnerB, accPetB, "paula@ex.com"); !errors.Is(err, domain.ErrInvitedAccountDisabled) {
+		t.Fatalf("re-invite err=%v, want ErrInvitedAccountDisabled", err)
+	}
+	if len(f.mail.sent) != 1 {
+		t.Fatalf("mails=%d", len(f.mail.sent))
 	}
 }

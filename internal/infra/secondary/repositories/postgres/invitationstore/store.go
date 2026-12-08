@@ -59,16 +59,23 @@ VALUES ($1::uuid, 'walker')`, id); err != nil {
 func (s *Store) RenewPending(ctx context.Context, userID, tokenHash string, expiresAt, now time.Time) (bool, error) {
 	renewed := false
 	err := s.inTx(ctx, "renew invitation", func(tx database.Transaction) error {
-		// The user row lock orders this against Accept (which takes it first too).
-		if err := lockUser(ctx, tx, userID); err != nil {
+		// The user row lock orders this against Accept and RevokeOpen.
+		active, password, err := lockUser(ctx, tx, userID)
+		if err != nil {
 			return err
 		}
-		var invited, accepted bool
-		if err := tx.QueryRow(ctx, `SELECT count(*) > 0, count(used_at) > 0
-FROM public.account_invitations WHERE user_id = $1::uuid`, userID).Scan(&invited, &accepted); err != nil {
+		var invited, accepted, revoked bool
+		if err := tx.QueryRow(ctx, `SELECT count(*) > 0, count(used_at) > 0, count(revoked_at) > 0
+FROM public.account_invitations WHERE user_id = $1::uuid`, userID).Scan(&invited, &accepted, &revoked); err != nil {
 			return fmt.Errorf("check invitations: %w", err)
 		}
-		if !invited || accepted {
+		switch {
+		case active:
+			return nil
+		case password != UnusablePassword || accepted || revoked:
+			// Inactive for another reason than a pending invitation.
+			return domain.ErrInvitedAccountDisabled
+		case !invited:
 			return nil
 		}
 		if err := expireOpen(ctx, tx, userID, now); err != nil {
@@ -86,12 +93,32 @@ FROM public.account_invitations WHERE user_id = $1::uuid`, userID).Scan(&invited
 	return renewed, err
 }
 
+// RevokeOpen revokes every unaccepted invitation of userID, expired or not.
+func (s *Store) RevokeOpen(ctx context.Context, userID string, now time.Time) error {
+	err := s.inTx(ctx, "revoke invitations", func(tx database.Transaction) error {
+		if _, _, err := lockUser(ctx, tx, userID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE public.account_invitations SET revoked_at = $2
+WHERE user_id = $1::uuid AND used_at IS NULL AND revoked_at IS NULL`, userID, now); err != nil {
+			return fmt.Errorf("revoke invitations: %w", err)
+		}
+		return nil
+	})
+	if errors.Is(err, domain.ErrNotFound) {
+		// No such account: nothing to revoke.
+		return nil
+	}
+	return err
+}
+
 func (s *Store) FindValid(ctx context.Context, tokenHash string, now time.Time) (domain.Invitation, error) {
 	var inv domain.Invitation
 	err := s.db.QueryRow(ctx, `SELECT u.id::text, u.name, u.email
 FROM public.account_invitations i
 JOIN public.users u ON u.id = i.user_id
-WHERE i.token_hash = $1 AND i.used_at IS NULL AND i.expires_at > $2`, tokenHash, now).
+WHERE i.token_hash = $1 AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > $2
+  AND NOT u.active AND u.password = $3`, tokenHash, now, UnusablePassword).
 		Scan(&inv.UserID, &inv.Name, &inv.Email)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Invitation{}, domain.ErrInvitationInvalid
@@ -112,14 +139,14 @@ func (s *Store) Accept(ctx context.Context, tokenHash, passwordHash string, now 
 		if err != nil {
 			return fmt.Errorf("find invitation: %w", err)
 		}
-		if err := lockUser(ctx, tx, userID); err != nil {
+		if _, _, err := lockUser(ctx, tx, userID); err != nil {
 			if errors.Is(err, domain.ErrNotFound) {
 				return domain.ErrInvitationInvalid
 			}
 			return err
 		}
 		tag, err := tx.Exec(ctx, `UPDATE public.account_invitations SET used_at = $2
-WHERE token_hash = $1 AND used_at IS NULL AND expires_at > $2`, tokenHash, now)
+WHERE token_hash = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $2`, tokenHash, now)
 		if err != nil {
 			return fmt.Errorf("use invitation: %w", err)
 		}
@@ -130,9 +157,17 @@ WHERE token_hash = $1 AND used_at IS NULL AND expires_at > $2`, tokenHash, now)
 		if err := expireOpen(ctx, tx, userID, now); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE public.users SET password = $2, active = true WHERE id = $1::uuid`,
-			userID, passwordHash); err != nil {
+		// Only a pending invited account (inactive, unusable password) is
+		// activated: a real password is never overwritten and an account an
+		// administrator deactivated stays deactivated. Otherwise the whole
+		// transaction, token use included, rolls back.
+		set, err := tx.Exec(ctx, `UPDATE public.users SET password = $2, active = true
+WHERE id = $1::uuid AND NOT active AND password = $3`, userID, passwordHash, UnusablePassword)
+		if err != nil {
 			return fmt.Errorf("set invited password: %w", err)
+		}
+		if set.RowsAffected() != 1 {
+			return domain.ErrInvitationInvalid
 		}
 		return nil
 	})
@@ -160,17 +195,19 @@ WHERE user_id = $1::uuid AND used_at IS NULL AND expires_at > $2`, userID, now);
 	return nil
 }
 
-func lockUser(ctx context.Context, tx database.Transaction, userID string) error {
-	var id string
-	err := tx.QueryRow(ctx, `SELECT id::text FROM public.users WHERE id = $1::uuid FOR UPDATE`, userID).Scan(&id)
+// lockUser locks the user row and returns its active flag and stored
+// password (hash or UnusablePassword).
+func lockUser(ctx context.Context, tx database.Transaction, userID string) (active bool, password string, err error) {
+	err = tx.QueryRow(ctx, `SELECT coalesce(active, true), password FROM public.users WHERE id = $1::uuid FOR UPDATE`, userID).
+		Scan(&active, &password)
 	var pgErr *pgconn.PgError
 	switch {
 	case errors.Is(err, pgx.ErrNoRows), errors.As(err, &pgErr) && pgErr.Code == "22P02":
-		return domain.ErrNotFound
+		return false, "", domain.ErrNotFound
 	case err != nil:
-		return fmt.Errorf("lock user: %w", err)
+		return false, "", fmt.Errorf("lock user: %w", err)
 	}
-	return nil
+	return active, password, nil
 }
 
 func (s *Store) inTx(ctx context.Context, what string, fn func(tx database.Transaction) error) error {

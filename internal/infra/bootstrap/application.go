@@ -212,8 +212,10 @@ func (a *Application) wire(opts Options) error {
 	// Invitation emails go straight through the mailer (they are not
 	// notifications): whatever NOTIFICATIONS_ENABLED says, an invited walker
 	// needs the link.
+	invitationStore := invitationstore.New(a.DB)
+	userUseCase.WithInvitations(invitationStore)
 	invitationUseCase := services.NewInvitationService(
-		invitationstore.New(a.DB), users, accessStore, a.Mailer, validation, blocklist,
+		invitationStore, users, accessStore, a.Mailer, validation, blocklist,
 		opts.Config.Public.BaseURL, rand.Reader,
 	)
 	accessUseCase := services.NewAccessService(accessStore, petStore, tagStore, users, recorder).
