@@ -593,3 +593,39 @@ VALUES ($1::uuid, $2, $3::uuid, '{"petName":"Luna"}'::jsonb, $4) RETURNING id::t
 		t.Fatal("179-day tagless notice must be kept")
 	}
 }
+
+// Walker comments follow the same 180-day retention as scans and notices.
+func TestPurge_DeletesWalkerCommentsOlderThan180Days(t *testing.T) {
+	f := newScanFixture(t, "purge-comments", "5CNP0032")
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	day := 24 * time.Hour
+	mk := func(age time.Duration) string {
+		t.Helper()
+		var id string
+		if err := f.pool.QueryRow(ctx, `INSERT INTO public.pet_walker_comments (pet_id, walker_id, walker_name, body, created_at)
+VALUES ($1::uuid, NULL, 'Walker', 'Paseo tranquilo', $2) RETURNING id::text`, f.petID, now.Add(-age)).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	old := mk(181 * day)
+	recent := mk(179 * day)
+
+	if _, _, _, err := f.store.PurgeTagData(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	count := func(id string) int {
+		var n int
+		if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM public.pet_walker_comments WHERE id = $1::uuid`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if count(old) != 0 {
+		t.Fatal("181-day walker comment must be deleted")
+	}
+	if count(recent) != 1 {
+		t.Fatal("179-day walker comment must be kept")
+	}
+}

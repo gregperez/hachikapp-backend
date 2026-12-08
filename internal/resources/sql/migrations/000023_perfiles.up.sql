@@ -86,3 +86,7 @@ ALTER TABLE public.notifications
         OR (kind IN ('tag_scanned', 'location_shared', 'finder_message', 'phone_revealed') AND tag_id IS NOT NULL)
         OR kind IN ('access_requested', 'access_decided', 'walker_comment')
     );
+
+-- Vet chip lookup (FindPetsByChip) is an exact match on chip_number; the
+-- per-owner unique index leads with owner_id and cannot serve it.
+CREATE INDEX pets_chip_number_idx ON public.pets (chip_number) WHERE chip_number IS NOT NULL;

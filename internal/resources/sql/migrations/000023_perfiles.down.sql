@@ -22,3 +22,5 @@ DROP TABLE IF EXISTS public.account_invitations;
 DROP TABLE IF EXISTS public.pet_walker_comments;
 DROP TABLE IF EXISTS public.pet_access;
 DROP TABLE IF EXISTS public.user_profiles;
+
+DROP INDEX IF EXISTS public.pets_chip_number_idx;
