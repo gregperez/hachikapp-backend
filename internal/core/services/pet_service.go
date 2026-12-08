@@ -9,19 +9,33 @@ import (
 	"time"
 
 	"github.com/gregperez/hachikapp-backend/internal/core"
+	"github.com/gregperez/hachikapp-backend/internal/core/access"
 	"github.com/gregperez/hachikapp-backend/internal/core/domain"
 	"github.com/gregperez/hachikapp-backend/internal/core/ports"
 )
 
 // PetService implements the owner-scoped pet record use cases.
 type PetService struct {
-	pets   ports.PetPort
-	photos ports.PetPhotoPort
-	now    func() time.Time
+	pets     ports.PetPort
+	photos   ports.PetPhotoPort
+	profiles petProfileReader
+	now      func() time.Time
+}
+
+// petProfileReader tells the account type of a user (ports.AccessPort).
+type petProfileReader interface {
+	GetProfile(ctx context.Context, userID string) (domain.Profile, error)
 }
 
 func NewPetService(pets ports.PetPort, photos ports.PetPhotoPort) *PetService {
 	return &PetService{pets: pets, photos: photos, now: time.Now}
+}
+
+// WithProfiles enables the account type check: only owner accounts may
+// create pets. Without it every account is treated as an owner.
+func (s *PetService) WithProfiles(profiles petProfileReader) *PetService {
+	s.profiles = profiles
+	return s
 }
 
 var _ core.PetUseCase = (*PetService)(nil)
@@ -49,6 +63,9 @@ func (s *PetService) Get(ctx context.Context, ownerID, petID string) (domain.Pet
 
 func (s *PetService) Create(ctx context.Context, ownerID string, details domain.PetDetails) (domain.Pet, error) {
 	if err := s.ready(ownerID); err != nil {
+		return domain.Pet{}, err
+	}
+	if err := s.requireOwnerAccount(ctx, ownerID); err != nil {
 		return domain.Pet{}, err
 	}
 	normalized, err := s.validate(details)
@@ -163,6 +180,24 @@ func (s *PetService) ready(ownerID string) error {
 		return errors.New("pet stores are required")
 	}
 	if strings.TrimSpace(ownerID) == "" {
+		return domain.ErrForbidden
+	}
+	return nil
+}
+
+// requireOwnerAccount answers domain.ErrForbidden for vet and walker
+// accounts: they never own pets (spec 10.2, 12.4). Every other owner route
+// (tags, invitations, vaccines) needs a pet the account owns, so blocking
+// creation keeps them all owner-only.
+func (s *PetService) requireOwnerAccount(ctx context.Context, userID string) error {
+	if s.profiles == nil {
+		return nil
+	}
+	profile, err := s.profiles.GetProfile(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("get account profile: %w", err)
+	}
+	if !access.ManagesOwnPets(profile.AccountType) {
 		return domain.ErrForbidden
 	}
 	return nil

@@ -87,3 +87,11 @@ var fields = map[domain.AccountType]FieldSet{
 func Fields(t domain.AccountType) FieldSet {
 	return fields[t]
 }
+
+// ManagesOwnPets reports whether the account type may create and manage its
+// own pets (owner routes such as POST /v1/pets). Only owners may: vets and
+// walkers reach pets only through an access grant. Admins are owner accounts
+// with an admin role, so they keep owner routes.
+func ManagesOwnPets(t domain.AccountType) bool {
+	return t == domain.AccountOwner
+}

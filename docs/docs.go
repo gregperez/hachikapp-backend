@@ -1352,7 +1352,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Creates a pet managed by the authenticated account. Public visibility keys default to the brand manual recommendations.",
+                "description": "Creates a pet managed by the authenticated owner account (vet and walker accounts get 403). Public visibility keys default to the brand manual recommendations.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1401,6 +1401,12 @@ const docTemplate = `{
                     },
                     "401": {
                         "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    },
+                    "403": {
+                        "description": "Vet and walker accounts cannot create pets",
                         "schema": {
                             "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
                         }

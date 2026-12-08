@@ -196,7 +196,7 @@ func (a *Application) wire(opts Options) error {
 	settingsUseCase := services.NewSettingsService(settingsStore, recorder)
 	petStore := petstore.New(a.DB)
 	photoStore := petstore.NewPhotoStore(a.DB)
-	petUseCase := services.NewPetService(petStore, photoStore)
+	petUseCase := services.NewPetService(petStore, photoStore).WithProfiles(accessStore)
 	vaccineLoc, err := time.LoadLocation("America/Santiago")
 	if err != nil {
 		return fmt.Errorf("load vaccine time zone: %w", err)
