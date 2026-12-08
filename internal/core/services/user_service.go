@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"fmt"
+	"strings"
+	"time"
 
 	authBaseDomain "github.com/WilsonSayago/authBase/v4/core/domain"
 	authBasePorts "github.com/WilsonSayago/authBase/v4/core/port"
@@ -16,6 +18,9 @@ type UserService struct {
 	validation     authBasePorts.ValidationPort
 	audit          ports.PrivilegeAuditor
 	passwords      domain.PasswordBlocklist
+	access         ports.AccessPort
+	invitations    ports.InvitationRevoker
+	now            func() time.Time
 }
 
 func GetUserServiceInstance(
@@ -46,7 +51,21 @@ func NewUserService(
 		validation:     validation,
 		audit:          audit,
 		passwords:      passwordBlocklist,
+		now:            time.Now,
 	}
+}
+
+// WithAccess enables account profiles (vet accounts and verification).
+func (s *UserService) WithAccess(access ports.AccessPort) *UserService {
+	s.access = access
+	return s
+}
+
+// WithInvitations makes deactivating an account also revoke its unaccepted
+// walker invitations, so the invitation cannot reactivate it.
+func (s *UserService) WithInvitations(invitations ports.InvitationRevoker) *UserService {
+	s.invitations = invitations
+	return s
 }
 
 func (s *UserService) FindByID(ctx context.Context, id string) (domain.User, error) {
@@ -66,6 +85,26 @@ func (s *UserService) FindFullById(ctx context.Context, id string) (domain.User,
 }
 
 func (s *UserService) Create(ctx context.Context, user domain.User) error {
+	return s.CreateWithProfile(ctx, user, domain.Profile{AccountType: domain.AccountOwner})
+}
+
+func (s *UserService) CreateWithProfile(ctx context.Context, user domain.User, profile domain.Profile) error {
+	accountType := profile.AccountType
+	if accountType == "" {
+		accountType = domain.AccountOwner
+	}
+	name := strings.TrimSpace(profile.ProfessionalName)
+	clinic := strings.TrimSpace(profile.Clinic)
+	switch accountType {
+	case domain.AccountOwner:
+	case domain.AccountVet:
+		if name == "" || clinic == "" || s.access == nil {
+			return domain.ErrInvalidProfile
+		}
+	default:
+		// Walkers join only by owner invitation, never through the admin path.
+		return domain.ErrInvalidProfile
+	}
 	if err := domain.ValidatePasswordContext(
 		ctx,
 		user.PlainPassword(),
@@ -85,7 +124,99 @@ func (s *UserService) Create(ctx context.Context, user domain.User) error {
 			true,
 		),
 	}, user.PlainPassword())
-	return s.userRepository.Save(ctx, clean)
+	if err := s.userRepository.Save(ctx, clean); err != nil {
+		return err
+	}
+	if accountType != domain.AccountVet {
+		return nil
+	}
+	// Save does not return the new id and the profile lives in another table, so
+	// any failure from here on must not leave a usable owner account behind.
+	created, err := s.userRepository.FindByEmail(ctx, user.GetEmail())
+	if err == nil && created.GetId() == "" {
+		err = domain.ErrNotFound
+	}
+	if err != nil {
+		s.deactivateByEmail(ctx, user.GetEmail())
+		return err
+	}
+	verifiedAt := s.now().UTC()
+	if _, err := s.access.UpsertProfile(ctx, domain.Profile{
+		UserID:           created.GetId(),
+		AccountType:      domain.AccountVet,
+		ProfessionalName: name,
+		Clinic:           clinic,
+		VerifiedAt:       &verifiedAt,
+	}); err != nil {
+		s.deactivateByEmail(ctx, user.GetEmail())
+		return err
+	}
+	return nil
+}
+
+// deactivateByEmail is the compensating action of a half-created vet. UserPort
+// has no delete, so the account is deactivated and its sessions revoked; it can
+// no longer log in, and a retry with the same email answers a visible conflict.
+// It is best effort: the caller returns the original error.
+func (s *UserService) deactivateByEmail(ctx context.Context, email string) {
+	ctx = context.WithoutCancel(ctx)
+	created, err := s.userRepository.FindByEmail(ctx, email)
+	if err != nil || created.GetId() == "" {
+		return
+	}
+	_ = s.userRepository.DeactivateAndRevokeSessions(ctx, created.GetId())
+}
+
+// rejectNonOwner keeps administrative privileges away from vet and walker accounts.
+func (s *UserService) rejectNonOwner(ctx context.Context, userID string) error {
+	profile, err := s.ProfileOf(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if profile.AccountType != domain.AccountOwner {
+		return domain.ErrInvalidProfile
+	}
+	return nil
+}
+
+func (s *UserService) ProfileOf(ctx context.Context, userID string) (domain.Profile, error) {
+	if s.access == nil {
+		return domain.Profile{UserID: userID, AccountType: domain.AccountOwner}, nil
+	}
+	return s.access.GetProfile(ctx, userID)
+}
+
+func (s *UserService) SetVerification(ctx context.Context, actorID, userID string, verified bool) error {
+	if s.access == nil {
+		return domain.ErrInvalidProfile
+	}
+	if _, err := s.userRepository.FindById(ctx, userID); err != nil {
+		return err
+	}
+	// Read-modify-write: UpsertProfile overwrites every column, so only
+	// VerifiedAt may differ from what is stored.
+	profile, err := s.access.GetProfile(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if profile.AccountType != domain.AccountVet {
+		return domain.ErrInvalidProfile
+	}
+	switch {
+	case verified && profile.VerifiedAt == nil:
+		now := s.now().UTC()
+		profile.VerifiedAt = &now
+	case !verified:
+		profile.VerifiedAt = nil
+	default:
+		return nil
+	}
+	if _, err = s.access.UpsertProfile(ctx, profile); err != nil {
+		return err
+	}
+	flag := verified
+	s.audit.PrivilegeChange(ctx, "set_verification", actorID, userID, nil, &flag)
+	return nil
 }
 
 func (s *UserService) FindById(ctx context.Context, id string) (domain.User, error) {
@@ -139,6 +270,9 @@ func (s *UserService) AssignRoles(ctx context.Context, actorID, userID string, r
 	if err != nil {
 		return err
 	}
+	if err := s.rejectNonOwner(ctx, userID); err != nil {
+		return err
+	}
 	roles := make([]authBaseDomain.Role, 0, len(roleIDs))
 	for _, id := range roleIDs {
 		roles = append(roles, authBaseDomain.Role{Base: authBaseDomain.Base{Id: id, Active: true}})
@@ -163,6 +297,9 @@ func (s *UserService) AssignRoles(ctx context.Context, actorID, userID string, r
 func (s *UserService) SetAdminFlag(ctx context.Context, actorID, userID string, isAdmin bool) error {
 	existing, err := s.userRepository.FindFullById(ctx, userID)
 	if err != nil {
+		return err
+	}
+	if err := s.rejectNonOwner(ctx, userID); err != nil {
 		return err
 	}
 	if existing.GetIsAdmin() == isAdmin {
@@ -229,6 +366,19 @@ func (s *UserService) SetActive(ctx context.Context, actorID, userID string, act
 	existing, err := s.userRepository.FindFullById(ctx, userID)
 	if err != nil {
 		return err
+	}
+	if !active && s.invitations != nil {
+		// Revoke first, even when the account is already inactive (an invited
+		// walker who never accepted): if this fails nothing is deactivated, and
+		// a pending invitation can never turn the account back on afterwards.
+		if err := s.invitations.RevokeOpen(ctx, userID, s.now().UTC()); err != nil {
+			return fmt.Errorf("revoke invitations: %w", err)
+		}
+		// Read again: an invitation accepted just before the revoke may have
+		// activated the account since the first read.
+		if existing, err = s.userRepository.FindFullById(ctx, userID); err != nil {
+			return err
+		}
 	}
 	if existing.GetActive() == active {
 		return nil

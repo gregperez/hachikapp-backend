@@ -32,6 +32,7 @@ const (
 	CodePayloadTooLarge    = "PAYLOAD_TOO_LARGE"
 	CodeTooManyRequests    = "TOO_MANY_REQUESTS"
 	CodeServiceUnavailable = "SERVICE_UNAVAILABLE"
+	CodeVaccineLocked      = "VACCINE_LOCKED"
 )
 
 const (
@@ -47,6 +48,7 @@ const (
 	TypePayloadTooLarge    = typeBase + "payload-too-large"
 	TypeTooManyRequests    = typeBase + "too-many-requests"
 	TypeServiceUnavailable = typeBase + "service-unavailable"
+	TypeVaccineLocked      = typeBase + "vaccine-locked"
 )
 
 const ContentTypeProblemJSON = "application/problem+json"
@@ -104,4 +106,10 @@ func ServiceUnavailable(detail, requestID string) Problem {
 		detail = "The authentication provider is unavailable"
 	}
 	return newProblem(http.StatusServiceUnavailable, CodeServiceUnavailable, TypeServiceUnavailable, "Service unavailable", detail, requestID, nil)
+}
+
+// VaccineLocked is the 409 for an owner changing a dose signed by a vet.
+func VaccineLocked(requestID string) Problem {
+	return newProblem(http.StatusConflict, CodeVaccineLocked, TypeVaccineLocked, "Vaccine locked",
+		"The dose was signed by a vet and cannot be changed or deleted", requestID, nil)
 }

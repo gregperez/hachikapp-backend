@@ -32,6 +32,7 @@ var (
 	_ ports.PrivilegeAuditor         = Recorder{}
 	_ ports.SettingsAuditor          = Recorder{}
 	_ ports.OIDCAuditor              = Recorder{}
+	_ ports.AccessAuditor            = Recorder{}
 )
 
 func (r Recorder) Record(ctx context.Context, event authBaseCore.SecurityEvent) {
@@ -128,6 +129,31 @@ func (r Recorder) PrivilegeChange(ctx context.Context, action, actorID, subjectI
 		SubjectID:   subjectID,
 		RequestID:   requestctx.ID(ctx),
 		Metadata:    domain.SanitizeAuditMetadata(meta),
+	})
+}
+
+// AccessChange records one step of a pet access lifecycle; the subject is the
+// pet_access id. Unknown actions are dropped like any other event.
+func (r Recorder) AccessChange(ctx context.Context, action, actorID, accessID string) {
+	if !domain.KnownAuditAction(action) {
+		r.log.Warn("access event ignored", "action", action)
+		return
+	}
+	r.log.Info("access change",
+		"action", action,
+		"actor_id", domain.NormalizeAuditActor(actorID),
+		"subject_id", accessID,
+	)
+	r.persist(ctx, domain.AuditEvent{
+		OccurredAt:  r.now().UTC(),
+		Category:    domain.CategoryForAuditAction(action),
+		Action:      action,
+		Outcome:     domain.AuditOutcomeSuccess,
+		ActorID:     actorID,
+		SubjectType: domain.AuditSubjectAccess,
+		SubjectID:   accessID,
+		RequestID:   requestctx.ID(ctx),
+		Metadata:    map[string]any{},
 	})
 }
 

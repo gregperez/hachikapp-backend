@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -225,4 +226,31 @@ func roleDTOIDs(items []dto.RoleDTO) []string {
 		ids = append(ids, item.Id)
 	}
 	return ids
+}
+
+func TestFindByEmailFoldIgnoresCase(t *testing.T) {
+	db, ctx := openTestDB(t)
+	ud := dao.NewUserDaoForTest(db)
+
+	local := "persist-fold-" + time.Now().Format("150405.000")
+	u := &dto.UserDTO{Name: "T", Email: local + "@example.com", Password: "hash"}
+	if err := ud.Save(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ud.FindByEmailFold(ctx, strings.ToUpper(local)+"@Example.COM")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Id != u.Id {
+		t.Fatalf("id=%q want %q", got.Id, u.Id)
+	}
+	missing, err := ud.FindByEmailFold(ctx, "nobody-"+local+"@example.com")
+	if err != nil || missing.Id != "" {
+		t.Fatalf("missing=%+v err=%v, want empty", missing, err)
+	}
+	// The exact lookup keeps its case-sensitive behavior.
+	exact, err := ud.FindByEmail(ctx, strings.ToUpper(local)+"@example.com")
+	if err != nil || exact.Id != "" {
+		t.Fatalf("exact=%+v err=%v", exact, err)
+	}
 }

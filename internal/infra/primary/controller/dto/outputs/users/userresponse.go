@@ -16,6 +16,14 @@ type UserResponse struct {
 	IsAdmin     bool                       `json:"isAdmin,omitempty"`
 	Permissions []roles.PermissionResponse `json:"permissions,omitempty"`
 	Roles       []roles.RoleResponse       `json:"roles,omitempty"`
+	AccountType string                     `json:"accountType"`
+	Verified    bool                       `json:"verified"`
+}
+
+// WithProfile sets the account type and verification state from the profile.
+func (userResponse *UserResponse) WithProfile(p domain.Profile) {
+	userResponse.AccountType = string(p.AccountType)
+	userResponse.Verified = p.IsVerifiedVet()
 }
 
 func (userResponse *UserResponse) MapDomainToResponse(user domain.User) {

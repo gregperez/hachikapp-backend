@@ -23,6 +23,16 @@ const (
 	PublicTagContactLimit LoginLimitScope = "public_tag_contact"
 	// PublicTagLocationLimit caps anonymous location shares per client IP.
 	PublicTagLocationLimit LoginLimitScope = "public_tag_location"
+
+	// AccessChipLookupLimit caps chip-based access requests per vet account.
+	AccessChipLookupLimit LoginLimitScope = "access_chip_lookup"
+	// AccessWalkerInviteLimit caps walker invitations per owner account, so the
+	// distinct answers for other account types cannot be used to enumerate emails.
+	AccessWalkerInviteLimit LoginLimitScope = "access_walker_invite"
+
+	// InvitationAcceptLimit caps anonymous walker invitation acceptances per
+	// client IP, so invitation tokens cannot be guessed at speed.
+	InvitationAcceptLimit LoginLimitScope = "invitation_accept"
 )
 
 // LoginLimitResult reports whether a request may proceed.

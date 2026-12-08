@@ -17,6 +17,8 @@ type UserPort interface {
 	FindAll(ctx context.Context, request authBaseDomain.PageRequest) (authBaseDomain.Page[domain.User], error)
 	FindById(ctx context.Context, id string) (domain.User, error)
 	FindByEmail(ctx context.Context, email string) (domain.User, error)
+	// FindByEmailFold is FindByEmail ignoring letter case (invitations).
+	FindByEmailFold(ctx context.Context, email string) (domain.User, error)
 	FindFullById(ctx context.Context, id string) (domain.User, error)
 	Update(ctx context.Context, u domain.User) error
 	SetActive(ctx context.Context, id string, active bool) error

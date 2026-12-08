@@ -18,6 +18,8 @@ type IUserDao interface {
 	FindById(ctx context.Context, id string) (dto.UserDTO, error)
 	FindAll(ctx context.Context, request authBaseDomain.PageRequest) ([]dto.UserDTO, bool, error)
 	FindByEmail(ctx context.Context, email string) (dto.UserDTO, error)
+	// FindByEmailFold is FindByEmail ignoring letter case.
+	FindByEmailFold(ctx context.Context, email string) (dto.UserDTO, error)
 	FindCredentialsByEmail(ctx context.Context, email string) (dto.UserDTO, error)
 	Update(ctx context.Context, user dto.UserDTO) error
 	SetActive(ctx context.Context, id string, active bool) error
@@ -169,6 +171,23 @@ func (c *UserDao) FindByEmail(ctx context.Context, email string) (dto.UserDTO, e
 			return dto.UserDTO{}, nil
 		}
 		return dto.UserDTO{}, fmt.Errorf("find user by email: %w", err)
+	}
+	return dto.UserDTO{BaseDTO: dto.BaseDTO{Id: id}, Password: password}, nil
+}
+
+// FindByEmailFold finds the user whose email equals email ignoring letter
+// case. users.email is unique only as written, so when older rows differ only
+// in case the exact match wins, then the oldest. No match is an empty DTO.
+func (c *UserDao) FindByEmailFold(ctx context.Context, email string) (dto.UserDTO, error) {
+	const q = `SELECT id, password FROM public.users WHERE lower(email) = lower($1)
+ORDER BY (email = $1) DESC, created_at, id LIMIT 1`
+	var id, password string
+	err := c.db.QueryRow(ctx, q, email).Scan(&id, &password)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dto.UserDTO{}, nil
+		}
+		return dto.UserDTO{}, fmt.Errorf("find user by email ignoring case: %w", err)
 	}
 	return dto.UserDTO{BaseDTO: dto.BaseDTO{Id: id}, Password: password}, nil
 }

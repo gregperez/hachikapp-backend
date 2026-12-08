@@ -13,6 +13,13 @@ definitions:
     properties:
       appliedOn:
         type: string
+      clinic:
+        description: Access notices. VetName above is the vet's professional name.
+        type: string
+      comment:
+        type: string
+      decision:
+        type: string
       device:
         type: string
       dueOn:
@@ -36,6 +43,9 @@ definitions:
           drift.
         type: string
       vetName:
+        type: string
+      walkerName:
+        description: Walker comments.
         type: string
     type: object
   github_com_gregperez_hachikapp-backend_internal_core_domain.ScanLocation:
@@ -68,6 +78,25 @@ definitions:
       refreshToken:
         example: eyJhbGciOiJIUzI1...
         type: string
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.LoginDto:
+    properties:
+      accessToken:
+        example: eyJhbGciOiJIUzI1...
+        type: string
+      accountType:
+        enum:
+        - owner
+        - vet
+        - walker
+        example: owner
+        type: string
+      refreshToken:
+        example: eyJhbGciOiJIUzI1...
+        type: string
+      verified:
+        example: false
+        type: boolean
     type: object
   github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.PermissionDto:
     description: PermissionDto defines the CRUD permissions for a specific entity
@@ -113,6 +142,54 @@ definitions:
         type: array
     required:
     - name
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_access.ChipRequest:
+    description: Chip number as the vet reads it; spaces, hyphens and dots are ignored.
+      9 to 15 digits.
+    properties:
+      chip:
+        example: "900123456789012"
+        maxLength: 64
+        type: string
+    required:
+    - chip
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_access.InviteWalkerRequest:
+    description: Email of the walker. A new email gets an invitation to create its
+      password.
+    properties:
+      email:
+        example: paseador@example.com
+        maxLength: 254
+        type: string
+    required:
+    - email
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_access.TagRequest:
+    description: Code of the scanned tag (the public profile does not expose the pet
+      id).
+    properties:
+      code:
+        example: K7M2Q9XR4P
+        maxLength: 32
+        type: string
+    required:
+    - code
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_auth.AcceptInvitationRequest:
+    description: The token from the invitation link and the password the invited walker
+      chooses (current password policy).
+    properties:
+      password:
+        example: Paseos-Largos-2026
+        type: string
+      token:
+        example: q3Jx...base64url
+        maxLength: 128
+        type: string
+    required:
+    - password
+    - token
     type: object
   github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_auth.LoginRequestDto:
     description: Estructura esperada para autenticación de usuario
@@ -268,6 +345,42 @@ definitions:
         example: +56 9 8765 4321
         type: string
     type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_shared.CommentRequest:
+    description: Walker comment. Trimmed; 1 to 500 characters. At most 20 per pet
+      per day.
+    properties:
+      body:
+        example: Paseo tranquilo, tomó agua al volver.
+        type: string
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_shared.VaccineRequest:
+    description: Vaccine dose signed by the calling vet. Version is required on update.
+      A nextDueOn sets a manual due date.
+    properties:
+      appliedOn:
+        example: "2026-03-14"
+        type: string
+      name:
+        example: Antirrábica
+        type: string
+      nextDueOn:
+        example: "2027-03-14"
+        type: string
+      periodKind:
+        enum:
+        - single
+        - weeks
+        - months
+        - yearly
+        example: yearly
+        type: string
+      periodValue:
+        example: 3
+        type: integer
+      version:
+        example: 1
+        type: integer
+    type: object
   github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_tags.ActivateTagRequest:
     properties:
       petId:
@@ -354,11 +467,23 @@ definitions:
     type: object
   github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_users.CreateUserRequest:
     properties:
+      accountType:
+        description: AccountType is owner (default) or vet; walkers join only by invitation.
+        enum:
+        - owner
+        - vet
+        type: string
+      clinic:
+        maxLength: 120
+        type: string
       email:
         type: string
       name:
         type: string
       password:
+        type: string
+      professionalName:
+        maxLength: 120
         type: string
     required:
     - email
@@ -378,6 +503,13 @@ definitions:
         type: boolean
     required:
     - isAdmin
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_users.SetVerificationRequest:
+    properties:
+      verified:
+        type: boolean
+    required:
+    - verified
     type: object
   github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_users.UpdateOwnProfileRequest:
     properties:
@@ -418,6 +550,48 @@ definitions:
         type: integer
       vetName:
         example: Dra. Pérez
+        type: string
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_access.AccessResponse:
+    description: A vet request (pending) or an active vet or walker access. For a
+      vet, name and clinic come from the professional profile and verified=false means
+      the vet is suspended.
+    properties:
+      clinic:
+        example: Clínica Sur
+        type: string
+      decidedAt:
+        example: "2026-12-09T08:30:00Z"
+        type: string
+      id:
+        example: 2f1c5a0e-6a43-4f8e-9a51-0c2f3f9b7d11
+        type: string
+      kind:
+        enum:
+        - vet
+        - walker
+        example: vet
+        type: string
+      name:
+        example: Dra. Vera Soto
+        type: string
+      requestedAt:
+        example: "2026-12-08T12:00:00Z"
+        type: string
+      status:
+        enum:
+        - pending
+        - active
+        example: pending
+        type: string
+      verified:
+        example: true
+        type: boolean
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_access.RequestAck:
+    properties:
+      message:
+        example: Si el chip existe, avisamos a sus dueños.
         type: string
     type: object
   github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_audits.AuditEventResponse:
@@ -476,6 +650,9 @@ definitions:
         - vaccine_due_soon
         - vaccine_due
         - vaccine_overdue
+        - access_requested
+        - access_decided
+        - walker_comment
         example: tag_scanned
         type: string
       payload:
@@ -758,6 +935,208 @@ definitions:
       version:
         type: integer
     type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_shared.CommentResponse:
+    description: walkerName is the name stored with the comment; it stays after the
+      walker's account is deleted.
+    properties:
+      body:
+        example: Paseo tranquilo, tomó agua al volver.
+        type: string
+      createdAt:
+        example: "2026-12-08T15:04:05Z"
+        type: string
+      id:
+        example: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+        type: string
+      walkerName:
+        example: Walter Paseos
+        type: string
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_shared.HealthResponse:
+    properties:
+      allergies:
+        items:
+          type: string
+        type: array
+      specialConditions:
+        items:
+          type: string
+        type: array
+      surgeries:
+        items:
+          type: string
+        type: array
+      temperament:
+        type: string
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_shared.OwnerResponse:
+    properties:
+      fullName:
+        example: Ana Pérez
+        type: string
+      phone:
+        example: +56 9 1234 5678
+        type: string
+      phoneAlt:
+        example: +56 9 8765 4321
+        type: string
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_shared.PetResponse:
+    description: 'Vet: every pet field plus the owner''s name; no address, comuna
+      or phones. Walker: photo, traits, allergies, conditions, temperament, the owner''s
+      name and phones and the second owner; no chip, address, comuna, surgeries, weight,
+      birth date or public visibility.'
+    properties:
+      birthDate:
+        example: "2021-03-14"
+        type: string
+      breed:
+        example: Mestizo
+        type: string
+      chipNumber:
+        example: "900123456789012"
+        type: string
+      color:
+        example: Café
+        type: string
+      distinctiveFeatures:
+        example: Mancha blanca en el pecho
+        type: string
+      health:
+        $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_shared.HealthResponse'
+      id:
+        example: 5b0b7a4e-3c1d-4f5e-8a9b-1c2d3e4f5a6b
+        type: string
+      kind:
+        enum:
+        - vet
+        - walker
+        example: walker
+        type: string
+      name:
+        example: Luna
+        type: string
+      owner:
+        $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_shared.OwnerResponse'
+      photoUrl:
+        example: /v1/shared/pets/5b0b7a4e-3c1d-4f5e-8a9b-1c2d3e4f5a6b/photo?v=1733650000000
+        type: string
+      secondOwner:
+        $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_shared.SecondOwnerResponse'
+      sex:
+        enum:
+        - male
+        - female
+        - unknown
+        example: female
+        type: string
+      size:
+        enum:
+        - small
+        - medium
+        - large
+        - giant
+        example: medium
+        type: string
+      species:
+        enum:
+        - dog
+        - cat
+        - other
+        example: dog
+        type: string
+      weightKg:
+        example: 12.5
+        type: number
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_shared.PetSummary:
+    description: A pet shared with the caller. chipNumber is present for vets only.
+    properties:
+      chipNumber:
+        example: "900123456789012"
+        type: string
+      id:
+        example: 5b0b7a4e-3c1d-4f5e-8a9b-1c2d3e4f5a6b
+        type: string
+      kind:
+        enum:
+        - vet
+        - walker
+        example: vet
+        type: string
+      name:
+        example: Luna
+        type: string
+      photoUrl:
+        example: /v1/shared/pets/5b0b7a4e-3c1d-4f5e-8a9b-1c2d3e4f5a6b/photo?v=1733650000000
+        type: string
+      species:
+        enum:
+        - dog
+        - cat
+        - other
+        example: dog
+        type: string
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_shared.SecondOwnerResponse:
+    properties:
+      fullName:
+        example: Pedro Pérez
+        type: string
+      phone:
+        example: +56 9 5555 0000
+        type: string
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_shared.VaccineResponse:
+    properties:
+      appliedOn:
+        example: "2026-03-14"
+        type: string
+      hasCertificate:
+        type: boolean
+      hasPhoto:
+        type: boolean
+      id:
+        type: string
+      locked:
+        type: boolean
+      name:
+        example: Antirrábica
+        type: string
+      nextDueManual:
+        type: boolean
+      nextDueOn:
+        example: "2027-03-14"
+        type: string
+      periodKind:
+        enum:
+        - single
+        - weeks
+        - months
+        - yearly
+        type: string
+      periodValue:
+        type: integer
+      place:
+        type: string
+      recordedByLabel:
+        example: Dra. Vera Soto, Clínica Sur
+        type: string
+      signedByMe:
+        type: boolean
+      status:
+        enum:
+        - superseded
+        - single
+        - overdue
+        - due_soon
+        - up_to_date
+        type: string
+      version:
+        type: integer
+      vetName:
+        type: string
+    type: object
   github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_tags.PublicContactResponse:
     properties:
       phone:
@@ -986,6 +1365,8 @@ definitions:
   github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_users.UserResponse:
     description: UserResponse represents a user response.
     properties:
+      accountType:
+        type: string
       active:
         type: boolean
       createdAt:
@@ -1014,6 +1395,8 @@ definitions:
         type: string
       updatedBy:
         type: string
+      verified:
+        type: boolean
     type: object
   github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_users.UsersPageResponse:
     description: UserResponse represents a user response.
@@ -1042,6 +1425,8 @@ definitions:
         type: boolean
       id:
         type: string
+      locked:
+        type: boolean
       name:
         example: Antirrábica
         type: string
@@ -1062,6 +1447,9 @@ definitions:
       petId:
         type: string
       place:
+        type: string
+      recordedByLabel:
+        example: Dra. Vera Soto, Clínica Sur
         type: string
       status:
         enum:
@@ -1112,6 +1500,193 @@ info:
   title: Mi API en Golang
   version: "1.0"
 paths:
+  /v1/access/{aid}:
+    delete:
+      description: Takes effect immediately. Doses signed by a vet stay on the record.
+      parameters:
+      - description: Access ID
+        in: path
+        name: aid
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Remove an active access to one of my pets
+      tags:
+      - Access
+  /v1/access/{aid}/approve:
+    post:
+      description: 409 while the vet is suspended (verification withdrawn); the request
+        can still be rejected.
+      parameters:
+      - description: Access ID
+        in: path
+        name: aid
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Approve a vet's access request to one of my pets
+      tags:
+      - Access
+  /v1/access/{aid}/reject:
+    post:
+      description: The same vet cannot request that pet again for 30 days.
+      parameters:
+      - description: Access ID
+        in: path
+        name: aid
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Reject a vet's access request to one of my pets
+      tags:
+      - Access
+  /v1/access/requests/by-chip:
+    post:
+      consumes:
+      - application/json
+      description: Verified vets only. Opens one request per pet with that chip; each
+        owner decides for their own pet. The answer is the same whether 0, 1 or several
+        pets matched; pets that rejected this vet in the last 30 days are skipped
+        silently. 10 requests per hour per vet.
+      parameters:
+      - description: Chip number
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_access.ChipRequest'
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_access.RequestAck'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Request access to the pets with a chip number
+      tags:
+      - Access
+  /v1/access/requests/by-tag:
+    post:
+      consumes:
+      - application/json
+      description: Verified vets only. Takes the code of the scanned tag. An existing
+        pending or active access is not duplicated. 404 for an unknown or inactive
+        code; 409 within 30 days of a rejection for that pet.
+      parameters:
+      - description: Tag code
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_access.TagRequest'
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_access.RequestAck'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Request access to the pet behind a tag
+      tags:
+      - Access
   /v1/admin/tag-batches:
     get:
       description: Newest first, keyset paginated. Requires TAGS.read.
@@ -1318,13 +1893,13 @@ paths:
       - application/json
       responses:
         "200":
-          description: Tokens
+          description: Tokens, account type and vet verification
           schema:
             allOf:
             - $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto'
             - properties:
                 data:
-                  $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.AuthDto'
+                  $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.LoginDto'
               type: object
         "400":
           description: Malformed JSON or empty body
@@ -1589,6 +2164,43 @@ paths:
       summary: Refresh JWT token
       tags:
       - Authentication
+  /v1/invitations/accept:
+    post:
+      consumes:
+      - application/json
+      description: No login. Sets the password of the walker account created by an
+        owner's invitation and activates it; the token (from the link <frontend>/invitacion/<token>)
+        goes in the body, never in the URL, and works once and for 7 days. An unknown,
+        expired, used or revoked token gets the same 404. Rate limited per IP (10/hour).
+      parameters:
+      - description: Invitation token and new password
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_auth.AcceptInvitationRequest'
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Unknown, expired or used invitation
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "422":
+          description: Password outside the policy
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      summary: Accept a walker invitation
+      tags:
+      - Invitations
   /v1/notifications:
     get:
       description: Newest first. The payload carries the pet name, tag code, scan
@@ -1731,8 +2343,9 @@ paths:
     post:
       consumes:
       - application/json
-      description: Creates a pet managed by the authenticated account. Public visibility
-        keys default to the brand manual recommendations.
+      description: Creates a pet managed by the authenticated owner account (vet and
+        walker accounts get 403). Public visibility keys default to the brand manual
+        recommendations.
       parameters:
       - description: Pet record
         in: body
@@ -1758,6 +2371,10 @@ paths:
             $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
         "401":
           description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "403":
+          description: Vet and walker accounts cannot create pets
           schema:
             $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
         "409":
@@ -1885,6 +2502,137 @@ paths:
       summary: Update one of my pets
       tags:
       - Pets
+  /v1/pets/{id}/access:
+    get:
+      description: Pending vet requests and active vet and walker accesses.
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_access.AccessResponse'
+                  type: array
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: List who has access to one of my pets
+      tags:
+      - Access
+  /v1/pets/{id}/access/walkers:
+    post:
+      consumes:
+      - application/json
+      description: An email that already belongs to a walker gets access at once.
+        A new email gets a walker account and an invitation to create its password
+        (503 while invitations are unavailable). An email of another account type,
+        or of a walker account an administrator deactivated, answers 409. A walker
+        who has not accepted an earlier invitation gets a fresh link (older links
+        stop working). 20 invitations per hour per owner.
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Walker email
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_access.InviteWalkerRequest'
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Give a walker access to one of my pets
+      tags:
+      - Access
+  /v1/pets/{id}/comments:
+    get:
+      description: Comments of the last 30 days, newest first, at most 50. walkerName
+        is the name stored with each comment.
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_shared.CommentResponse'
+                  type: array
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: List the walker comments on one of my pets
+      tags:
+      - Shared
   /v1/pets/{id}/photo:
     delete:
       parameters:
@@ -2246,6 +2994,8 @@ paths:
       - Vaccines
   /v1/pets/{id}/vaccines/{vid}:
     delete:
+      description: A dose signed by a vet cannot be deleted by its owner (409, code
+        VACCINE_LOCKED); the same holds for its photo and certificate.
       parameters:
       - description: Pet ID
         in: path
@@ -2268,6 +3018,10 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
       security:
       - BearerAuth: []
       summary: Delete a vaccine dose
@@ -2277,7 +3031,7 @@ paths:
       consumes:
       - application/json
       description: Replaces the dose. The version from the last read is required;
-        a stale version returns 409.
+        a stale version returns 409, and so does a dose signed by a vet (code VACCINE_LOCKED).
       parameters:
       - description: Pet ID
         in: path
@@ -2391,6 +3145,10 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
       security:
       - BearerAuth: []
       summary: Remove the certificate of a vaccine dose
@@ -2466,6 +3224,10 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
         "413":
           description: Request Entity Too Large
           schema:
@@ -2501,6 +3263,10 @@ paths:
             $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
       security:
@@ -2572,6 +3338,10 @@ paths:
             $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
         "413":
@@ -3157,6 +3927,559 @@ paths:
       summary: Get public application branding
       tags:
       - Settings
+  /v1/shared/pets:
+    get:
+      description: 'A vet''s patients or a walker''s walks: pets with an active access
+        of the caller. A suspended vet gets an empty list; owners get 404.'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_shared.PetSummary'
+                  type: array
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: List the pets shared with me
+      tags:
+      - Shared
+  /v1/shared/pets/{id}:
+    get:
+      description: Only the fields the caller's account type may see. 404 without
+        an active access, for a suspended vet and for owners.
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_shared.PetResponse'
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Get a pet shared with me
+      tags:
+      - Shared
+  /v1/shared/pets/{id}/comments:
+    post:
+      consumes:
+      - application/json
+      description: Walkers with an active access only (404 otherwise). The body is
+        trimmed and holds 1 to 500 characters; at most 20 comments per pet per day
+        (Chile time), 409 beyond that. The owner gets a bell notice, no email.
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Comment
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_shared.CommentRequest'
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Leave a comment on a pet I walk
+      tags:
+      - Shared
+  /v1/shared/pets/{id}/photo:
+    get:
+      description: 404 without an active access, for a suspended vet, for owners and
+        when the pet has no photo. Not cached, so a revoked access stops showing it
+        at once.
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - image/jpeg
+      - image/png
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Get the photo of a pet shared with me
+      tags:
+      - Shared
+  /v1/shared/pets/{id}/vaccines:
+    get:
+      description: Vets with an active access only (404 otherwise). Every dose, most
+        recent first; signedByMe marks the doses the caller signed, the only ones
+        it may change.
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_shared.VaccineResponse'
+                  type: array
+              type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: List the vaccine doses of a patient
+      tags:
+      - Shared
+    post:
+      consumes:
+      - application/json
+      description: Vets with an active access only (404 otherwise). The vet name,
+        place and signature come from the vet's profile; the body cannot carry them.
+        The dose joins the pet's series and its reminders go to the owner, who cannot
+        change or delete it.
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Vaccine dose
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_shared.VaccineRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_shared.VaccineResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Record a signed vaccine dose on a patient
+      tags:
+      - Shared
+  /v1/shared/pets/{id}/vaccines/{vid}:
+    delete:
+      description: Only the vet that signed the dose, while it keeps an active access
+        and its verification (404 otherwise). The series' reminders are recomputed
+        as for an owner's delete.
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Vaccine ID
+        in: path
+        name: vid
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Delete a dose I signed
+      tags:
+      - Shared
+    put:
+      consumes:
+      - application/json
+      description: Only the vet that signed the dose, while it keeps an active access
+        and its verification (404 otherwise). The version from the last read is required;
+        a stale version returns 409. The signature, vet name and place stay as stored
+        when the dose was signed.
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Vaccine ID
+        in: path
+        name: vid
+        required: true
+        type: string
+      - description: Vaccine dose with version
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_shared.VaccineRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_shared.VaccineResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Update a dose I signed
+      tags:
+      - Shared
+  /v1/shared/pets/{id}/vaccines/{vid}/certificate:
+    delete:
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Vaccine ID
+        in: path
+        name: vid
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Remove the certificate of a dose I signed
+      tags:
+      - Shared
+    get:
+      description: Any dose of a pet the vet has an active access to. Sent as an attachment
+        with X-Content-Type-Options nosniff and Cache-Control private, no-store.
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Vaccine ID
+        in: path
+        name: vid
+        required: true
+        type: string
+      produces:
+      - application/pdf
+      - image/jpeg
+      - image/png
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Download the certificate of a patient's dose
+      tags:
+      - Shared
+    put:
+      consumes:
+      - application/pdf
+      - image/jpeg
+      - image/png
+      description: 'Same rules as the owner''s route: raw PDF, JPEG or PNG up to 5
+        MiB, type detected from the bytes, name URL-encoded in X-Filename. Only on
+        doses the caller signed (404 otherwise).'
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Vaccine ID
+        in: path
+        name: vid
+        required: true
+        type: string
+      - description: URL-encoded file name
+        in: header
+        name: X-Filename
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Upload or replace the certificate of a dose I signed
+      tags:
+      - Shared
+  /v1/shared/pets/{id}/vaccines/{vid}/photo:
+    delete:
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Vaccine ID
+        in: path
+        name: vid
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Remove the photo of a dose I signed
+      tags:
+      - Shared
+    get:
+      description: Any dose of a pet the vet has an active access to.
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Vaccine ID
+        in: path
+        name: vid
+        required: true
+        type: string
+      produces:
+      - image/jpeg
+      - image/png
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Download the photo of a patient's dose
+      tags:
+      - Shared
+    put:
+      consumes:
+      - image/jpeg
+      - image/png
+      description: 'Same rules as the owner''s route: raw JPEG or PNG up to 1 MiB,
+        re-encoded without metadata, name URL-encoded in X-Filename. Only on doses
+        the caller signed (404 otherwise).'
+      parameters:
+      - description: Pet ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Vaccine ID
+        in: path
+        name: vid
+        required: true
+        type: string
+      - description: URL-encoded file name
+        in: header
+        name: X-Filename
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Upload or replace the photo of a dose I signed
+      tags:
+      - Shared
   /v1/tags/{code}/activate:
     post:
       consumes:
@@ -3486,6 +4809,51 @@ paths:
       security:
       - BearerAuth: []
       summary: Assign roles to user
+      tags:
+      - Users
+  /v1/users/{id}/verification:
+    put:
+      consumes:
+      - application/json
+      description: Only vet accounts can be verified; other account types answer 422
+      parameters:
+      - description: User ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Verification
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_users.SetVerificationRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      security:
+      - BearerAuth: []
+      summary: Verify or unverify a vet account
       tags:
       - Users
   /v1/users/full-info:

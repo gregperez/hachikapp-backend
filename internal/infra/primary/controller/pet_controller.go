@@ -86,7 +86,7 @@ func (pc *PetController) List() gin.HandlerFunc {
 
 // Create godoc
 // @Summary Create a pet record
-// @Description Creates a pet managed by the authenticated account. Public visibility keys default to the brand manual recommendations.
+// @Description Creates a pet managed by the authenticated owner account (vet and walker accounts get 403). Public visibility keys default to the brand manual recommendations.
 // @Tags Pets
 // @Security BearerAuth
 // @Accept json
@@ -95,6 +95,7 @@ func (pc *PetController) List() gin.HandlerFunc {
 // @Success 201 {object} dto.ResponseDto{data=petout.PetResponse}
 // @Failure 400 {object} httpapi.Problem
 // @Failure 401 {object} httpapi.Problem
+// @Failure 403 {object} httpapi.Problem "Vet and walker accounts cannot create pets"
 // @Failure 409 {object} httpapi.Problem
 // @Failure 422 {object} httpapi.Problem
 // @Router /v1/pets [post]

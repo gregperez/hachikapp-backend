@@ -31,8 +31,16 @@ const (
 	vaccineDateLayout   = "2006-01-02"
 )
 
-// ErrVaccineLimitReached is returned when a pet already has MaxVaccinesPerPet doses (maps to HTTP 409).
-var ErrVaccineLimitReached = errors.New("vaccine limit reached")
+// MaxVaccineSignatureLength mirrors pet_vaccines.recorded_by_label.
+const MaxVaccineSignatureLength = 160
+
+var (
+	// ErrVaccineLimitReached is returned when a pet already has MaxVaccinesPerPet doses (maps to HTTP 409).
+	ErrVaccineLimitReached = errors.New("vaccine limit reached")
+	// ErrVaccineLocked is returned when the owner tries to change or delete a
+	// dose signed by a vet, or its files (maps to HTTP 409).
+	ErrVaccineLocked = errors.New("vaccine is locked")
+)
 
 type VaccinePeriodKind string
 
@@ -75,7 +83,10 @@ type VaccineInput struct {
 }
 
 // Vaccine is one applied dose. AppliedOn and NextDueOn are calendar dates held
-// as 00:00 UTC so a PostgreSQL date round-trips unchanged.
+// as 00:00 UTC so a PostgreSQL date round-trips unchanged. OwnerID is always
+// the pet's owner; a dose signed by a vet carries the vet's account in
+// RecordedBy (empty once that account is deleted) and a copy of the signature,
+// taken from the vet's profile when signing, in RecordedByLabel.
 type Vaccine struct {
 	ID, PetID, OwnerID, Name, SeriesKey string
 	AppliedOn                           time.Time
@@ -85,14 +96,53 @@ type Vaccine struct {
 	NextDueManual                       bool
 	VetName, Place                      string
 	HasPhoto, HasCertificate            bool
+	RecordedBy, RecordedByLabel         string
 	Version                             int64
 	CreatedAt, UpdatedAt                time.Time
 }
 
-// VaccineView is a dose with its computed display status.
+// Signed reports whether a vet signed the dose. The signature copy outlives
+// the vet's account, so a dose stays signed after RecordedBy is cleared.
+func (v Vaccine) Signed() bool {
+	return v.RecordedBy != "" || v.RecordedByLabel != ""
+}
+
+// VaccineView is a dose with its computed display status. Locked means the
+// dose is signed, so its owner can no longer change it; SignedByViewer is set
+// on a vet's views for the doses that vet signed (the ones it may edit).
 type VaccineView struct {
 	Vaccine
-	Status VaccineStatus
+	Status         VaccineStatus
+	Locked         bool
+	SignedByViewer bool
+}
+
+// NewVaccineView builds the view of v with its status.
+func NewVaccineView(v Vaccine, status VaccineStatus) VaccineView {
+	return VaccineView{Vaccine: v, Status: status, Locked: v.Signed()}
+}
+
+// VaccineSignature builds the signature a vet puts on a dose from its
+// profile: the vet name and place columns, and the label shown to the owner
+// ("Dra. X, Clínica Y"), each cut to its column size.
+func VaccineSignature(p Profile) (vetName, place, label string) {
+	name := collapseSpaces(p.ProfessionalName)
+	clinic := collapseSpaces(p.Clinic)
+	label = name
+	if clinic != "" {
+		if label != "" {
+			label += ", "
+		}
+		label += clinic
+	}
+	return cutRunes(name, MaxVaccineVetLength), cutRunes(clinic, MaxVaccinePlaceLength), cutRunes(label, MaxVaccineSignatureLength)
+}
+
+func cutRunes(value string, limit int) string {
+	if utf8.RuneCountInString(value) <= limit {
+		return value
+	}
+	return strings.TrimSpace(string([]rune(value)[:limit]))
 }
 
 // NormalizeVaccineInput trims and collapses whitespace of the text fields and

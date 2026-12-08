@@ -328,3 +328,32 @@ func TestPetServiceStoresPhotosWithoutMetadata(t *testing.T) {
 		t.Fatalf("stored photo must be a valid JPEG: %v", err)
 	}
 }
+
+type fixedProfiles map[string]domain.AccountType
+
+func (f fixedProfiles) GetProfile(_ context.Context, userID string) (domain.Profile, error) {
+	kind, ok := f[userID]
+	if !ok {
+		// No profile row: the account is an owner.
+		kind = domain.AccountOwner
+	}
+	return domain.Profile{UserID: userID, AccountType: kind}, nil
+}
+
+func TestPetServiceCreateOnlyForOwnerAccounts(t *testing.T) {
+	svc, pets, _ := newTestPetService()
+	svc.WithProfiles(fixedProfiles{"vet-1": domain.AccountVet, "walker-1": domain.AccountWalker, "owner-1": domain.AccountOwner})
+	for _, id := range []string{"vet-1", "walker-1"} {
+		if _, err := svc.Create(context.Background(), id, sampleDetails()); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("%s: err=%v, want ErrForbidden", id, err)
+		}
+	}
+	if len(pets.pets) != 0 {
+		t.Fatalf("non-owner accounts created %d pets", len(pets.pets))
+	}
+	for _, id := range []string{"owner-1", "no-profile-row"} {
+		if _, err := svc.Create(context.Background(), id, sampleDetails()); err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+	}
+}

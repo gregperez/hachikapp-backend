@@ -347,3 +347,58 @@ func TestVaccineRoutesRequireAuth(t *testing.T) {
 		}
 	}
 }
+
+// A dose signed by a vet is locked for its owner: every write answers 409
+// problem+json with the vaccine-locked code.
+func TestVaccineLocked409(t *testing.T) {
+	engine := vaccineEngine(&stubVaccineUC{err: domain.ErrVaccineLocked}, true)
+	v := vaccBase + "/" + testVaccineID
+	for _, r := range []struct {
+		method, path string
+		body         []byte
+	}{
+		{http.MethodPut, v, []byte(validVaccineJSON)},
+		{http.MethodDelete, v, nil},
+		{http.MethodPut, v + "/photo", []byte("x")},
+		{http.MethodDelete, v + "/photo", nil},
+		{http.MethodPut, v + "/certificate", pdfOfSize(64)},
+		{http.MethodDelete, v + "/certificate", nil},
+	} {
+		w := doVaccine(engine, r.method, r.path, r.body, nil)
+		if w.Code != http.StatusConflict || !strings.Contains(w.Header().Get("Content-Type"), httpapi.ContentTypeProblemJSON) {
+			t.Fatalf("%s %s status=%d body=%s", r.method, r.path, w.Code, w.Body.String())
+		}
+		p := decodeProblem(t, w)
+		if p.Code != httpapi.CodeVaccineLocked || p.Type != httpapi.TypeVaccineLocked || p.Title != "Vaccine locked" {
+			t.Fatalf("%s %s problem=%+v", r.method, r.path, p)
+		}
+	}
+}
+
+func TestVaccineResponseShowsSignature(t *testing.T) {
+	view := domain.NewVaccineView(domain.Vaccine{
+		ID: testVaccineID, PetID: testPetID, Name: "Antirrábica", AppliedOn: time.Date(2026, 3, 14, 0, 0, 0, 0, time.UTC),
+		PeriodKind: domain.PeriodSingle, RecordedBy: "vet-id", RecordedByLabel: "Dra. Vera Soto, Clínica Sur",
+	}, domain.StatusSingle)
+	view.SignedByViewer = true // vet-only; the owner DTO has no such key
+	raw, err := json.Marshal(toVaccineResponse(view))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d map[string]any
+	if err := json.Unmarshal(raw, &d); err != nil {
+		t.Fatal(err)
+	}
+	if d["locked"] != true || d["recordedByLabel"] != "Dra. Vera Soto, Clínica Sur" {
+		t.Fatalf("signed dose json=%s", raw)
+	}
+	for _, key := range []string{"signedByMe", "recordedBy", "ownerId"} {
+		if _, ok := d[key]; ok {
+			t.Fatalf("unexpected key %s in %s", key, raw)
+		}
+	}
+	raw, _ = json.Marshal(toVaccineResponse(domain.NewVaccineView(domain.Vaccine{ID: testVaccineID}, domain.StatusSingle)))
+	if !strings.Contains(string(raw), `"locked":false`) || strings.Contains(string(raw), "recordedByLabel") {
+		t.Fatalf("owner dose json=%s", raw)
+	}
+}

@@ -32,6 +32,8 @@ func MapError(err error, requestID string) Problem {
 		return Conflict(detail, requestID)
 	case errors.Is(err, domain.ErrInvalidSettings):
 		return Validation(err.Error(), requestID, nil)
+	case errors.Is(err, domain.ErrInvalidProfile):
+		return Validation("The account type or professional data is not valid", requestID, nil)
 	case errors.Is(err, authBaseCore.ErrInvalidCredentials), errors.Is(err, authBaseCore.ErrInvalidRefresh):
 		return Unauthorized("Invalid credentials", requestID)
 	case errors.Is(err, domain.ErrOIDCDisabled), errors.Is(err, domain.ErrOIDCUnavailable):

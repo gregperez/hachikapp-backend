@@ -36,6 +36,9 @@ func TestLimitRequestBodyExemptsOnlyCertificateUpload(t *testing.T) {
 		want         int
 	}{
 		{http.MethodPut, cert, http.StatusNoContent},
+		{http.MethodPut, "/v1/shared/pets/p1/vaccines/v1/certificate", http.StatusNoContent},
+		{http.MethodPut, "/v1/shared/pets/p1/vaccines/v1/photo", http.StatusRequestEntityTooLarge},
+		{http.MethodPut, "/v1/other/pets/p1/vaccines/v1/certificate", http.StatusRequestEntityTooLarge},
 		{http.MethodPost, cert, http.StatusRequestEntityTooLarge},
 		{http.MethodGet, cert, http.StatusRequestEntityTooLarge},
 		{http.MethodPut, "/v1/pets/p1/vaccines/v1/photo", http.StatusRequestEntityTooLarge},

@@ -377,3 +377,43 @@ func (l *orderedLifecycle) Stop(ctx context.Context) error {
 }
 
 var _ initModules.Lifecycle = (*orderedLifecycle)(nil)
+
+// A route that is missing from the engine would silently 404 in production, so
+// the composition root must register every perfiles controller.
+func TestBootstrap_RegistersAccessAndSharedControllers(t *testing.T) {
+	t.Parallel()
+	app := compose(t, testLogger(nil), nil)
+	registered := map[string]bool{}
+	for _, route := range app.Engine.Routes() {
+		registered[route.Method+" "+route.Path] = true
+	}
+	for _, want := range []string{
+		// access controller
+		"POST /v1/access/requests/by-chip",
+		"POST /v1/access/requests/by-tag",
+		"POST /v1/access/:aid/approve",
+		"POST /v1/access/:aid/reject",
+		"DELETE /v1/access/:aid",
+		"GET /v1/pets/:id/access",
+		"POST /v1/pets/:id/access/walkers",
+		// shared controller
+		"GET /v1/shared/pets",
+		"GET /v1/shared/pets/:id",
+		"GET /v1/shared/pets/:id/photo",
+		"POST /v1/shared/pets/:id/comments",
+		"GET /v1/pets/:id/comments",
+		// shared vaccine routes (only wired when the vet vaccine use case is set)
+		"GET /v1/shared/pets/:id/vaccines",
+		"POST /v1/shared/pets/:id/vaccines",
+		"PUT /v1/shared/pets/:id/vaccines/:vid",
+		"DELETE /v1/shared/pets/:id/vaccines/:vid",
+		"PUT /v1/shared/pets/:id/vaccines/:vid/photo",
+		"PUT /v1/shared/pets/:id/vaccines/:vid/certificate",
+		// invitation controller
+		"POST /v1/invitations/accept",
+	} {
+		if !registered[want] {
+			t.Errorf("route %q is not registered by the composition root", want)
+		}
+	}
+}

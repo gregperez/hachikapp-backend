@@ -73,6 +73,8 @@ func (userC *UserController) RunController() {
 			ginadapter.Handler(userC.AdminUpdate()), nil, authz.EntityUsers, authz.Update)))
 		protected.PUT("/:id/change-status", ginadapter.Middleware(userC.authorizationService.PoliciesGuard(
 			ginadapter.Handler(userC.ChangeStatus()), nil, authz.EntityUsers, authz.Update)))
+		protected.PUT("/:id/verification", ginadapter.Middleware(userC.authorizationService.PoliciesGuard(
+			ginadapter.Handler(userC.SetVerification()), nil, authz.EntityUsers, authz.Update)))
 		protected.PUT("/:id/roles", ginadapter.Middleware(userC.authorizationService.PoliciesGuard(
 			ginadapter.Handler(userC.AssignRoles()), nil, authz.EntityUsersPrivileges, authz.Update)))
 		protected.PUT("/:id/admin", ginadapter.Middleware(userC.authorizationService.PoliciesGuard(
@@ -108,7 +110,12 @@ func (userC *UserController) GetAll() func(c *gin.Context) {
 
 		list := make([]userout.UserResponse, 0, len(page.Items))
 		for _, user := range page.Items {
-			list = append(list, userout.MapDomainToUserResponse(user))
+			response, err := userC.userResponse(c, user)
+			if err != nil {
+				httpapi.WriteProblem(c, httpapi.MapError(err, httpapi.RequestID(c)))
+				return
+			}
+			list = append(list, response)
 		}
 
 		nextCursor := ""
@@ -168,7 +175,12 @@ func (userC *UserController) Create() func(c *gin.Context) {
 				true,
 			),
 		}, req.Password)
-		if err := userC.userService.Create(c.Request.Context(), user); err != nil {
+		profile := domain.Profile{
+			AccountType:      domain.AccountType(req.AccountType),
+			ProfessionalName: req.ProfessionalName,
+			Clinic:           req.Clinic,
+		}
+		if err := userC.userService.CreateWithProfile(c.Request.Context(), user, profile); err != nil {
 			httpapi.WriteProblem(c, httpapi.MapError(err, httpapi.RequestID(c)))
 			return
 		}
@@ -199,10 +211,15 @@ func (userC *UserController) GetById() func(c *gin.Context) {
 			httpapi.WriteProblem(c, httpapi.MapError(err, httpapi.RequestID(c)))
 			return
 		}
+		response, err := userC.userResponse(c, user)
+		if err != nil {
+			httpapi.WriteProblem(c, httpapi.MapError(err, httpapi.RequestID(c)))
+			return
+		}
 		c.JSON(http.StatusOK, dto.ResponseDto{
 			Status:  http.StatusOK,
 			Message: "Ok",
-			Data:    userout.MapDomainToUserResponse(user),
+			Data:    response,
 		})
 	}
 }
@@ -227,8 +244,11 @@ func (userC *UserController) FindFullById() func(c *gin.Context) {
 			httpapi.WriteProblem(c, httpapi.MapError(err, httpapi.RequestID(c)))
 			return
 		}
-		response := userout.UserResponse{}
-		response.MapDomainToResponse(user)
+		response, err := userC.userResponse(c, user)
+		if err != nil {
+			httpapi.WriteProblem(c, httpapi.MapError(err, httpapi.RequestID(c)))
+			return
+		}
 		c.JSON(http.StatusOK, dto.ResponseDto{
 			Status:  http.StatusOK,
 			Message: "Ok",
@@ -354,6 +374,39 @@ func (userC *UserController) AssignRoles() func(c *gin.Context) {
 	}
 }
 
+// SetVerification godoc
+// @Summary Verify or unverify a vet account
+// @Description Only vet accounts can be verified; other account types answer 422
+// @Tags Users
+// @Security BearerAuth
+// @Accept json
+// @Produce json
+// @Param id path string true "User ID"
+// @Param body body users.SetVerificationRequest true "Verification"
+// @Success 200 {object} dto.ResponseDto
+// @Failure 401 {object} httpapi.Problem
+// @Failure 403 {object} httpapi.Problem
+// @Failure 404 {object} httpapi.Problem
+// @Failure 422 {object} httpapi.Problem
+// @Router /v1/users/{id}/verification [put]
+func (userC *UserController) SetVerification() func(c *gin.Context) {
+	return func(c *gin.Context) {
+		actor, ok := requireIdentity(userC.authorizationService, c)
+		if !ok {
+			return
+		}
+		var req users.SetVerificationRequest
+		if !handleBind(userC.t, c, &req) {
+			return
+		}
+		if err := userC.userService.SetVerification(c.Request.Context(), actor.GetId(), c.Param("id"), *req.Verified); err != nil {
+			httpapi.WriteProblem(c, httpapi.MapError(err, httpapi.RequestID(c)))
+			return
+		}
+		c.JSON(http.StatusOK, dto.ResponseDto{Status: http.StatusOK, Message: "Ok", Data: nil})
+	}
+}
+
 // SetAdminFlag godoc
 // @Summary Set admin flag
 // @Tags Users
@@ -414,6 +467,17 @@ func (userC *UserController) ChangeStatus() func(c *gin.Context) {
 		}
 		c.JSON(http.StatusOK, dto.ResponseDto{Status: http.StatusOK, Message: "Ok", Data: nil})
 	}
+}
+
+// userResponse maps a user together with its account profile.
+func (userC *UserController) userResponse(c *gin.Context, user domain.User) (userout.UserResponse, error) {
+	profile, err := userC.userService.ProfileOf(c.Request.Context(), user.GetId())
+	if err != nil {
+		return userout.UserResponse{}, err
+	}
+	response := userout.MapDomainToUserResponse(user)
+	response.WithProfile(profile)
+	return response, nil
 }
 
 func requireIdentity(authz authBaseCore.AuthorizationUseCase[domain.User, *ginadapter.Context], c *gin.Context) (domain.User, bool) {

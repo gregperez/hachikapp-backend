@@ -34,7 +34,13 @@ type OIDCService struct {
 	sessions       authBaseCore.SessionIssuer
 	validation     authBasePorts.ValidationPort
 	audit          ports.OIDCAuditor
+	profiles       oidcProfileReader
 	now            func() time.Time
+}
+
+// oidcProfileReader tells the account type of a user (ports.AccessPort).
+type oidcProfileReader interface {
+	GetProfile(ctx context.Context, userID string) (domain.Profile, error)
 }
 
 type OIDCServiceConfig struct {
@@ -110,6 +116,13 @@ func NewOIDCService(
 		audit:          audit,
 		now:            time.Now,
 	}, nil
+}
+
+// WithProfiles enables the account type check: vet and walker accounts can
+// neither link nor sign in with an external identity.
+func (s *OIDCService) WithProfiles(profiles oidcProfileReader) *OIDCService {
+	s.profiles = profiles
+	return s
 }
 
 func (s *OIDCService) StartLogin(ctx context.Context, providerName, returnTo string) (OIDCStart, error) {
@@ -368,6 +381,9 @@ func (s *OIDCService) provider(name string) (ports.OIDCProvider, []string, error
 	return provider, s.destinations[key], nil
 }
 
+// requireActiveUser returns the user when it exists, is active and is an
+// owner account (when profiles are enabled). Every link, login and grant
+// exchange goes through it.
 func (s *OIDCService) requireActiveUser(ctx context.Context, userID string) (domain.User, error) {
 	user, err := s.users.FindByID(ctx, userID)
 	if err != nil {
@@ -378,6 +394,18 @@ func (s *OIDCService) requireActiveUser(ctx context.Context, userID string) (dom
 	}
 	if !user.GetActive() {
 		return domain.User{}, domain.ErrOIDCInactiveUser
+	}
+	if s.profiles != nil {
+		// Vet and walker accounts never use external identities (spec rule 4).
+		// They get the same answer as an unlinked identity, so a federated
+		// login does not tell which type an account is.
+		profile, err := s.profiles.GetProfile(ctx, userID)
+		if err != nil {
+			return domain.User{}, fmt.Errorf("get account profile: %w", err)
+		}
+		if profile.AccountType != domain.AccountOwner {
+			return domain.User{}, domain.ErrOIDCIdentityNotLinked
+		}
 	}
 	return user, nil
 }

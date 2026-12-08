@@ -45,6 +45,12 @@ WHERE id IN (SELECT id FROM public.tag_scans WHERE scanned_at < $1 LIMIT $2)`, s
 	if err != nil {
 		return int(cleared.RowsAffected()), scans, notifs, fmt.Errorf("delete tag scans: %w", err)
 	}
+	// Walker comments share the scan retention window. They are not part of the
+	// returned counters: the port only reports scan data.
+	if _, err := s.deleteBatched(ctx, `DELETE FROM public.pet_walker_comments
+WHERE id IN (SELECT id FROM public.pet_walker_comments WHERE created_at < $1 LIMIT $2)`, scanCutoff); err != nil {
+		return int(cleared.RowsAffected()), scans, notifs, fmt.Errorf("delete walker comments: %w", err)
+	}
 	return int(cleared.RowsAffected()), scans, notifs, nil
 }
 

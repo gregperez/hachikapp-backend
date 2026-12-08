@@ -33,8 +33,10 @@ import (
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/passwordcheck"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/ratelimit"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories"
+	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/accessstore"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/auditstore"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/dao"
+	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/invitationstore"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/notifystore"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/oidcstore"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/petstore"
@@ -187,24 +189,39 @@ func (a *Application) wire(opts Options) error {
 		return fmt.Errorf("authorization service: %w", err)
 	}
 	blocklist := passwordcheck.NewOffline(opts.Config.Auth.PasswordBlocklist)
-	userUseCase := services.NewUserService(users, validation, recorder, blocklist)
+	accessStore := accessstore.New(a.DB)
+	userUseCase := services.NewUserService(users, validation, recorder, blocklist).WithAccess(accessStore)
 	sessionUseCase := services.NewSessionService(refreshStore)
 	auditUseCase := services.NewAuditService(auditStore)
 	settingsUseCase := services.NewSettingsService(settingsStore, recorder)
 	petStore := petstore.New(a.DB)
 	photoStore := petstore.NewPhotoStore(a.DB)
-	petUseCase := services.NewPetService(petStore, photoStore)
+	petUseCase := services.NewPetService(petStore, photoStore).WithProfiles(accessStore)
 	vaccineLoc, err := time.LoadLocation("America/Santiago")
 	if err != nil {
 		return fmt.Errorf("load vaccine time zone: %w", err)
 	}
-	vaccineUseCase := services.NewVaccineService(vaccinestore.New(a.DB), petStore, vaccineLoc)
+	vaccineUseCase := services.NewVaccineService(vaccinestore.New(a.DB), petStore, vaccineLoc).
+		WithVetAccess(accessStore, accessStore)
 	tagStore := tagstore.New(a.DB)
 	tagUseCase := services.NewTagService(tagStore, petStore, rand.Reader)
 	publicTagUseCase := services.NewPublicTagService(tagStore, tagStore, petStore, photoStore, []byte(opts.Config.Public.VisitorPepper), rand.Reader).
 		WithEmailNotifications(opts.Config.Notifications.Enabled)
 	notificationUseCase := services.NewNotificationService(notifystore.New(a.DB), nil)
 	a.Mailer = mailer.FromConfig(opts.Config, a.Logger)
+	// Invitation emails go straight through the mailer (they are not
+	// notifications): whatever NOTIFICATIONS_ENABLED says, an invited walker
+	// needs the link.
+	invitationStore := invitationstore.New(a.DB)
+	userUseCase.WithInvitations(invitationStore)
+	invitationUseCase := services.NewInvitationService(
+		invitationStore, users, accessStore, a.Mailer, validation, blocklist,
+		opts.Config.Public.BaseURL, rand.Reader,
+	)
+	accessUseCase := services.NewAccessService(accessStore, petStore, tagStore, users, recorder).
+		WithWalkerInviter(invitationUseCase).
+		WithInvitationRenewer(invitationUseCase)
+	sharedUseCase := services.NewSharedService(accessStore, accessStore, petStore, photoStore, users, vaccineLoc)
 	mailerKind := "log"
 	if opts.Config.Notifications.SMTP.Host != "" {
 		mailerKind = "smtp"
@@ -234,12 +251,24 @@ func (a *Application) wire(opts Options) error {
 	}
 	// Separate instance: anonymous public traffic must never evict login/refresh
 	// entries through the shared MaxEntries LRU. Limits are fixed (per IP).
+	publicScopes := ratelimit.PublicTagScopes()
+	for scope, policy := range ratelimit.InvitationScopes() {
+		publicScopes[scope] = policy
+	}
 	publicLimiter, err := ratelimit.NewMemory(ratelimit.Config{
-		Scopes:     ratelimit.PublicTagScopes(),
+		Scopes:     publicScopes,
 		MaxEntries: opts.Config.Auth.RateLimitMaxEntries,
 	})
 	if err != nil {
 		return fmt.Errorf("public limiter: %w", err)
+	}
+	// Separate instance keyed by vet account id (chip lookups).
+	accessLimiter, err := ratelimit.NewMemory(ratelimit.Config{
+		Scopes:     ratelimit.AccessScopes(),
+		MaxEntries: opts.Config.Auth.RateLimitMaxEntries,
+	})
+	if err != nil {
+		return fmt.Errorf("access limiter: %w", err)
 	}
 	originResolver, err := controller.NewClientOriginResolver(opts.Config.Auth.TrustedProxyCIDRs)
 	if err != nil {
@@ -248,7 +277,7 @@ func (a *Application) wire(opts Options) error {
 	if warning := opts.Config.TrustedProxyWarning(); warning != "" {
 		a.Logger.Warn(warning)
 	}
-	if err := a.wireOIDC(opts, users, authn, recorder, recorder); err != nil {
+	if err := a.wireOIDC(opts, users, accessStore, authn, recorder, recorder); err != nil {
 		return err
 	}
 
@@ -278,9 +307,14 @@ func (a *Application) wire(opts Options) error {
 				Settings:       settingsUseCase,
 				Pets:           petUseCase,
 				Vaccines:       vaccineUseCase,
+				VetVaccines:    vaccineUseCase,
 				Tags:           tagUseCase,
 				PublicTags:     publicTagUseCase,
 				Notifications:  notificationUseCase,
+				Access:         accessUseCase,
+				Invitations:    invitationUseCase,
+				AccessLimiter:  accessLimiter,
+				Shared:         sharedUseCase,
 				PublicBaseURL:  opts.Config.Public.BaseURL,
 				VisitorPepper:  []byte(opts.Config.Public.VisitorPepper),
 			})
@@ -431,9 +465,14 @@ type routeDeps struct {
 	Settings       core.SettingsUseCase
 	Pets           core.PetUseCase
 	Vaccines       core.VaccineUseCase
+	VetVaccines    core.VetVaccineUseCase
 	Tags           core.TagUseCase
 	PublicTags     core.PublicTagUseCase
 	Notifications  core.NotificationUseCase
+	Access         core.AccessUseCase
+	Invitations    core.InvitationUseCase
+	AccessLimiter  ports.LoginLimiter
+	Shared         core.SharedUseCase
 	PublicBaseURL  string
 	VisitorPepper  []byte
 }
@@ -470,11 +509,15 @@ func registerRoutes(r *gin.Engine, deps routeDeps) {
 	controller.NewNotificationController(deps.Authz, deps.Notifications, r).RunController()
 	controller.NewTagAdminController(deps.Authz, deps.Tags, deps.PublicBaseURL, r).RunController()
 	controller.NewPublicTagController(deps.PublicTags, deps.PublicLimiter, deps.OriginResolver, deps.VisitorPepper, r).RunController()
+	controller.NewAccessController(deps.Authz, deps.Access, deps.AccessLimiter, r).RunController()
+	controller.NewInvitationController(deps.Invitations, deps.PublicLimiter, deps.OriginResolver, deps.VisitorPepper, r).RunController()
+	controller.NewSharedController(deps.Authz, deps.Shared, r).WithVaccines(deps.VetVaccines).RunController()
 }
 
 func (a *Application) wireOIDC(
 	opts Options,
 	users ports.UserPort,
+	profiles ports.AccessPort,
 	sessions authBaseCore.SessionIssuer,
 	auditor audit.Logger,
 	sink audit.SecuritySink,
@@ -522,7 +565,7 @@ func (a *Application) wireOIDC(
 	if err != nil {
 		return fmt.Errorf("oidc service: %w", err)
 	}
-	a.oidcService = service
+	a.oidcService = service.WithProfiles(profiles)
 	if opts.SkipPurger {
 		return nil
 	}
