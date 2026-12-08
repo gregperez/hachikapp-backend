@@ -75,6 +75,21 @@ VALUES ('Access Test', $1, 'x', true) RETURNING id::text`, email).Scan(&id); err
 	return id
 }
 
+// vet creates a user with a vet profile; verified sets verified_at.
+func (f fixture) vet(t *testing.T, email string, verified bool) string {
+	t.Helper()
+	id := f.user(t, email)
+	p := domain.Profile{UserID: id, AccountType: domain.AccountVet, ProfessionalName: "Dra. Test", Clinic: "Clinica"}
+	if verified {
+		at := now
+		p.VerifiedAt = &at
+	}
+	if _, err := f.store.UpsertProfile(context.Background(), p); err != nil {
+		t.Fatalf("upsert vet profile: %v", err)
+	}
+	return id
+}
+
 func (f fixture) pet(t *testing.T, ownerID, name, chip string) string {
 	t.Helper()
 	pet, err := f.pets.Create(context.Background(), ownerID, domain.NormalizePetDetails(domain.PetDetails{
@@ -116,7 +131,7 @@ func TestAccessStore_UniqueActivePerPetUser(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	owner := f.user(t, "access-uq-owner@example.test")
-	vet := f.user(t, "access-uq-vet@example.test")
+	vet := f.vet(t, "access-uq-vet@example.test", true)
 	petID := f.pet(t, owner, "Luna", "")
 
 	first, err := f.store.CreateRequest(ctx, petID, vet, now)
@@ -161,7 +176,7 @@ func TestAccessStore_ActiveForIgnoresRevoked(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	owner := f.user(t, "access-active-owner@example.test")
-	vet := f.user(t, "access-active-vet@example.test")
+	vet := f.vet(t, "access-active-vet@example.test", true)
 	walker := f.user(t, "access-active-walker@example.test")
 	petID := f.pet(t, owner, "Luna", "")
 
@@ -254,6 +269,76 @@ func TestAccessStore_DecideAndRevokeAreOwnerScoped(t *testing.T) {
 	}
 	if _, err := f.store.CreateRequest(ctx, "00000000-0000-0000-0000-000000000000", vet, now); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("unknown pet err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestAccessStore_DecideRefusesToApproveSuspendedVet(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	owner := f.user(t, "access-susp-owner@example.test")
+	other := f.user(t, "access-susp-other@example.test")
+	vet := f.vet(t, "access-susp-vet@example.test", false)
+	petID := f.pet(t, owner, "Luna", "")
+	req, err := f.store.CreateRequest(ctx, petID, vet, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Decide(ctx, owner, req.ID, true, now); !errors.Is(err, domain.ErrVetSuspended) {
+		t.Fatalf("approve suspended err = %v, want ErrVetSuspended", err)
+	}
+	if _, err := f.store.Decide(ctx, other, req.ID, true, now); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("foreign approve err = %v, want ErrNotFound", err)
+	}
+	if _, err := f.store.ActiveFor(ctx, vet, petID, domain.AccountVet); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("suspended vet became active: %v", err)
+	}
+	// Restoring the verification makes the same request approvable.
+	verified := now
+	if _, err := f.store.UpsertProfile(ctx, domain.Profile{UserID: vet, AccountType: domain.AccountVet,
+		ProfessionalName: "Dra. Test", Clinic: "Clinica", VerifiedAt: &verified}); err != nil {
+		t.Fatal(err)
+	}
+	approved, err := f.store.Decide(ctx, owner, req.ID, true, now)
+	if err != nil || approved.Status != domain.AccessActive {
+		t.Fatalf("approve after restore = %+v, %v", approved, err)
+	}
+
+	// Rejecting a suspended vet's request is allowed.
+	vet2 := f.vet(t, "access-susp-vet2@example.test", false)
+	req2, err := f.store.CreateRequest(ctx, petID, vet2, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejected, err := f.store.Decide(ctx, owner, req2.ID, false, now)
+	if err != nil || rejected.Status != domain.AccessRejected {
+		t.Fatalf("reject suspended = %+v, %v", rejected, err)
+	}
+}
+
+func TestAccessStore_GrantLeavesOtherKindUnchanged(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	owner := f.user(t, "access-xk-owner@example.test")
+	vet := f.vet(t, "access-xk-vet@example.test", true)
+	petID := f.pet(t, owner, "Luna", "")
+	req, err := f.store.CreateRequest(ctx, petID, vet, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.store.Grant(ctx, petID, vet, domain.AccountWalker, now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != req.ID || got.Kind != domain.AccountVet || got.Status != domain.AccessPending || got.DecidedAt != nil {
+		t.Fatalf("cross-kind grant = %+v, want the pending vet row unchanged", got)
+	}
+	if _, err := f.store.ActiveFor(ctx, vet, petID, domain.AccountWalker); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("walker access created: %v", err)
+	}
+	// Same kind still activates the open row.
+	same, err := f.store.Grant(ctx, petID, vet, domain.AccountVet, now)
+	if err != nil || same.ID != req.ID || same.Status != domain.AccessActive {
+		t.Fatalf("same-kind grant = %+v, %v", same, err)
 	}
 }
 

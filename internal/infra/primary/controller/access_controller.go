@@ -34,7 +34,8 @@ type AccessController struct {
 }
 
 // NewAccessController builds the controller. limiter enforces
-// ports.AccessChipLookupLimit per vet; nil disables the quota (tests only).
+// ports.AccessChipLookupLimit per vet and ports.AccessWalkerInviteLimit per
+// owner; nil disables the quotas (tests only).
 func NewAccessController(
 	authorization authBaseCore.AuthorizationUseCase[domain.User, *ginadapter.Context],
 	access core.AccessUseCase,
@@ -67,7 +68,7 @@ func (ac *AccessController) RunController() {
 
 // RequestByChip godoc
 // @Summary Request access to the pets with a chip number
-// @Description Verified vets only. Opens one request per pet with that chip; each owner decides for their own pet. The answer is the same whether 0, 1 or several pets matched. 10 requests per hour per vet. 409 when every matching pet rejected this vet in the last 30 days.
+// @Description Verified vets only. Opens one request per pet with that chip; each owner decides for their own pet. The answer is the same whether 0, 1 or several pets matched; pets that rejected this vet in the last 30 days are skipped silently. 10 requests per hour per vet.
 // @Tags Access
 // @Security BearerAuth
 // @Accept json
@@ -77,7 +78,6 @@ func (ac *AccessController) RunController() {
 // @Failure 400 {object} httpapi.Problem
 // @Failure 401 {object} httpapi.Problem
 // @Failure 403 {object} httpapi.Problem
-// @Failure 409 {object} httpapi.Problem
 // @Failure 422 {object} httpapi.Problem
 // @Failure 429 {object} httpapi.Problem
 // @Router /v1/access/requests/by-chip [post]
@@ -169,7 +169,7 @@ func (ac *AccessController) ListForPet() gin.HandlerFunc {
 
 // InviteWalker godoc
 // @Summary Give a walker access to one of my pets
-// @Description An email that already belongs to a walker gets access at once. A new email gets a walker account and an invitation to create its password (503 while invitations are unavailable). An email of another account type answers 409.
+// @Description An email that already belongs to a walker gets access at once. A new email gets a walker account and an invitation to create its password (503 while invitations are unavailable). An email of another account type answers 409. 20 invitations per hour per owner.
 // @Tags Access
 // @Security BearerAuth
 // @Accept json
@@ -181,12 +181,16 @@ func (ac *AccessController) ListForPet() gin.HandlerFunc {
 // @Failure 404 {object} httpapi.Problem
 // @Failure 409 {object} httpapi.Problem
 // @Failure 422 {object} httpapi.Problem
+// @Failure 429 {object} httpapi.Problem
 // @Failure 503 {object} httpapi.Problem
 // @Router /v1/pets/{id}/access/walkers [post]
 func (ac *AccessController) InviteWalker() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		actor, ok := requireIdentity(ac.authorization, c)
 		if !ok {
+			return
+		}
+		if !allowRate(c, ac.limiter, ports.AccessWalkerInviteLimit, actor.GetId(), "Too many invitations, try again later") {
 			return
 		}
 		var req accin.InviteWalkerRequest
@@ -203,12 +207,14 @@ func (ac *AccessController) InviteWalker() gin.HandlerFunc {
 
 // Approve godoc
 // @Summary Approve a vet's access request to one of my pets
+// @Description 409 while the vet is suspended (verification withdrawn); the request can still be rejected.
 // @Tags Access
 // @Security BearerAuth
 // @Param aid path string true "Access ID"
 // @Success 204
 // @Failure 401 {object} httpapi.Problem
 // @Failure 404 {object} httpapi.Problem
+// @Failure 409 {object} httpapi.Problem
 // @Router /v1/access/{aid}/approve [post]
 func (ac *AccessController) Approve() gin.HandlerFunc { return ac.decide(true) }
 
@@ -279,6 +285,8 @@ func writeAccessError(c *gin.Context, err error) {
 		httpapi.WriteProblem(c, httpapi.Validation("Request contains invalid fields", requestID, fields))
 	case errors.Is(err, domain.ErrVetNotVerified):
 		httpapi.WriteProblem(c, httpapi.Forbidden("Only verified vets can request access to a pet", requestID))
+	case errors.Is(err, domain.ErrVetSuspended):
+		httpapi.WriteProblem(c, httpapi.Conflict("The vet is suspended; the request cannot be approved now", requestID))
 	case errors.Is(err, domain.ErrAccessCooldown):
 		httpapi.WriteProblem(c, httpapi.Conflict("The owner rejected a recent request for this pet; try again later", requestID))
 	case errors.Is(err, domain.ErrEmailOtherAccountType):

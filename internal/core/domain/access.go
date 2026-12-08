@@ -82,6 +82,10 @@ var (
 	// asks for access to a pet (maps to HTTP 403).
 	ErrVetNotVerified = errors.New("only verified vets can request access")
 
+	// ErrVetSuspended is returned when an owner approves a pending request of a
+	// vet whose verification was withdrawn (maps to HTTP 409).
+	ErrVetSuspended = errors.New("vet is suspended")
+
 	// ErrInvitationsUnavailable is returned when a walker invitation needs a new
 	// account and no inviter is configured (maps to HTTP 503).
 	ErrInvitationsUnavailable = errors.New("walker invitations are unavailable")

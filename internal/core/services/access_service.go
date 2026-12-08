@@ -89,10 +89,10 @@ func (s *AccessService) RequestByTag(ctx context.Context, vetID, tagCode string)
 }
 
 // RequestByChip opens one request per pet with the chip (at most
-// maxChipMatches). It answers nil whether 0, 1 or N pets matched; the only
-// distinct outcome is ErrAccessCooldown when every match is a pet whose owner
-// rejected this vet in the last 30 days, which tells the vet nothing beyond the
-// rejections it was already notified of.
+// maxChipMatches). Its answer never depends on the matches (spec 7.3): it is
+// nil whether 0, 1 or N pets matched, and pets whose owner rejected this vet in
+// the last 30 days are skipped silently instead of answering ErrAccessCooldown.
+// Only the requester (verified vet) and the chip format can make it fail.
 func (s *AccessService) RequestByChip(ctx context.Context, vetID, chip string) error {
 	if err := s.requireVerifiedVet(ctx, vetID); err != nil {
 		return err
@@ -108,23 +108,18 @@ func (s *AccessService) RequestByChip(ctx context.Context, vetID, chip string) e
 	if len(pets) > maxChipMatches {
 		pets = pets[:maxChipMatches]
 	}
-	cooling := 0
 	for _, pet := range pets {
 		blocked, err := s.inCooldown(ctx, vetID, pet.ID)
 		if err != nil {
 			return err
 		}
 		if blocked {
-			cooling++
 			continue
 		}
 		// A pet deleted since the lookup is simply skipped.
 		if err := s.request(ctx, vetID, pet.ID); err != nil && !errors.Is(err, domain.ErrNotFound) {
 			return err
 		}
-	}
-	if len(pets) > 0 && cooling == len(pets) {
-		return domain.ErrAccessCooldown
 	}
 	return nil
 }
@@ -168,8 +163,9 @@ func (s *AccessService) InviteWalker(ctx context.Context, ownerID, petID, email 
 	if err != nil {
 		return err
 	}
-	if granted.Kind != domain.AccountWalker {
-		// Grant returns an open row of another kind unchanged; never treat it as granted.
+	if granted.Kind != domain.AccountWalker || granted.Status != domain.AccessActive {
+		// Grant returns an open row of another kind unchanged (ports.AccessPort),
+		// so this only happens if the account changed type under us: nothing was granted.
 		return domain.ErrEmailOtherAccountType
 	}
 	s.audit.AccessChange(ctx, "access_invite", ownerID, granted.ID)
@@ -195,6 +191,8 @@ func (s *AccessService) ListForPet(ctx context.Context, ownerID, petID string) (
 	return out, nil
 }
 
+// Decide returns domain.ErrVetSuspended when approving the request of a vet
+// whose verification was withdrawn (the store checks it atomically).
 func (s *AccessService) Decide(ctx context.Context, ownerID, accessID string, approve bool) error {
 	if strings.TrimSpace(ownerID) == "" {
 		return domain.ErrForbidden

@@ -140,6 +140,9 @@ func (m *memPetAccess) Decide(_ context.Context, ownerID, accessID string, appro
 	if i < 0 || m.rows[i].Status != domain.AccessPending {
 		return domain.PetAccess{}, domain.ErrNotFound
 	}
+	if p, ok := m.profiles[m.rows[i].UserID]; approve && m.rows[i].Kind == domain.AccountVet && (!ok || !p.IsVerifiedVet()) {
+		return domain.PetAccess{}, domain.ErrVetSuspended
+	}
 	decided := now
 	m.rows[i].DecidedAt = &decided
 	if approve {
@@ -426,8 +429,9 @@ func TestRequest_RejectedBlocksThirtyDays(t *testing.T) {
 	if err := f.svc.RequestByTag(ctx, accVet, accTagCode); !errors.Is(err, domain.ErrAccessCooldown) {
 		t.Fatalf("tag within 30 days err=%v, want ErrAccessCooldown", err)
 	}
-	if err := f.svc.RequestByChip(ctx, accVet, accChip); !errors.Is(err, domain.ErrAccessCooldown) {
-		t.Fatalf("chip within 30 days err=%v, want ErrAccessCooldown", err)
+	// The chip route skips cooled-down pets silently and acknowledges as usual.
+	if err := f.svc.RequestByChip(ctx, accVet, accChip); err != nil {
+		t.Fatalf("chip within 30 days err=%v, want the generic acknowledgement (nil)", err)
 	}
 	if got := len(f.store.rowsFor(accVet)); got != 1 {
 		t.Fatalf("cooldown created rows: %d", got)
@@ -456,6 +460,51 @@ func TestRequestByChip_CooldownOnOnePetStillRequestsTheOthers(t *testing.T) {
 	rows := f.store.rowsFor(accVet)
 	if len(rows) != 1 || rows[0].PetID != otherPet {
 		t.Fatalf("rows=%+v, want only the pet outside cooldown", rows)
+	}
+}
+
+func TestRequestByChip_OnlyMatchCoolingDownAnswersLikeNoMatch(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t)
+	ctx := context.Background()
+	f.store.rejections[accVet+"/"+accPetA] = f.now.Add(-time.Hour)
+
+	errNone := f.svc.RequestByChip(ctx, accVet, "111222333444")
+	errCooling := f.svc.RequestByChip(ctx, accVet, accChip)
+	if errNone != nil || errCooling != nil {
+		t.Fatalf("no match err=%v, cooling-only match err=%v; both must be nil", errNone, errCooling)
+	}
+	if got := len(f.store.rowsFor(accVet)); got != 0 {
+		t.Fatalf("rows=%d, want 0", got)
+	}
+	if logs := f.auditLogs(); len(logs) != 0 {
+		t.Fatalf("audit=%v", logs)
+	}
+}
+
+func TestDecide_SuspendedVetCannotBeApprovedButCanBeRejected(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t)
+	ctx := context.Background()
+	if err := f.svc.RequestByTag(ctx, accVet, accTagCode); err != nil {
+		t.Fatal(err)
+	}
+	id := f.store.rowsFor(accVet)[0].ID
+	// An administrator withdraws the verification.
+	f.store.profiles[accVet] = domain.Profile{UserID: accVet, AccountType: domain.AccountVet, ProfessionalName: "Dra. Vera Soto", Clinic: "Clinica Sur"}
+
+	if err := f.svc.Decide(ctx, accOwnerA, id, true); !errors.Is(err, domain.ErrVetSuspended) {
+		t.Fatalf("approve err=%v, want ErrVetSuspended", err)
+	}
+	if _, err := f.store.ActiveFor(ctx, accVet, accPetA, domain.AccountVet); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("suspended vet got access: %v", err)
+	}
+	if err := f.svc.Decide(ctx, accOwnerA, id, false); err != nil {
+		t.Fatalf("reject err=%v", err)
+	}
+	logs := f.auditLogs()
+	if logs[len(logs)-1] != "access_reject:"+accOwnerA+":"+id {
+		t.Fatalf("audit=%v", logs)
 	}
 }
 

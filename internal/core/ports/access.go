@@ -24,9 +24,12 @@ type AccessPort interface {
 	// chip must already be normalized (digits only, as pets store it).
 	FindPetsByChip(ctx context.Context, chip string) ([]domain.Pet, error)
 	// Grant gives kind access to userID on the pet, active at once (owner
-	// invitation). An already open access becomes active, not duplicated.
+	// invitation). An already open access of the same kind becomes active, not
+	// duplicated; an open access of another kind is returned unchanged.
 	Grant(ctx context.Context, petID, userID string, kind domain.AccountType, now time.Time) (domain.PetAccess, error)
 	// Decide approves or rejects a pending access of a pet owned by ownerID.
+	// Approving the request of a vet that is not verified returns
+	// domain.ErrVetSuspended and changes nothing; rejecting it is allowed.
 	Decide(ctx context.Context, ownerID, accessID string, approve bool, now time.Time) (domain.PetAccess, error)
 	// Revoke ends an active access of a pet owned by ownerID.
 	Revoke(ctx context.Context, ownerID, accessID string, now time.Time) (domain.PetAccess, error)

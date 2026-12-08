@@ -25,10 +25,11 @@ const (
 // stubAccessUC owns one pet and one access: anything else is not found,
 // as the real service answers for foreign pets and accesses.
 type stubAccessUC struct {
-	calls   []string
-	chipErr error
-	tagErr  error
-	invErr  error
+	calls     []string
+	chipErr   error
+	tagErr    error
+	invErr    error
+	decideErr error
 }
 
 func (s *stubAccessUC) RequestByTag(_ context.Context, vetID, code string) error {
@@ -71,7 +72,7 @@ func (s *stubAccessUC) Decide(_ context.Context, ownerID, accessID string, appro
 	if ownerID != accessOwnerID || accessID != testAccessID {
 		return domain.ErrNotFound
 	}
-	return nil
+	return s.decideErr
 }
 
 func (s *stubAccessUC) Revoke(_ context.Context, ownerID, accessID string) error {
@@ -200,6 +201,7 @@ func TestAccessHTTP_ErrorMapping(t *testing.T) {
 		{"other type", func(s *stubAccessUC) { s.invErr = domain.ErrEmailOtherAccountType }, http.MethodPost, "/v1/pets/" + testPetID + "/access/walkers", `{"email":"vera@example.com"}`, http.StatusConflict},
 		{"no inviter", func(s *stubAccessUC) { s.invErr = domain.ErrInvitationsUnavailable }, http.MethodPost, "/v1/pets/" + testPetID + "/access/walkers", `{"email":"new@example.com"}`, http.StatusServiceUnavailable},
 		{"bad email", func(*stubAccessUC) {}, http.MethodPost, "/v1/pets/" + testPetID + "/access/walkers", `{"email":"nope"}`, http.StatusUnprocessableEntity},
+		{"suspended vet", func(s *stubAccessUC) { s.decideErr = domain.ErrVetSuspended }, http.MethodPost, "/v1/access/" + testAccessID + "/approve", "", http.StatusConflict},
 		{"invite ok", func(*stubAccessUC) {}, http.MethodPost, "/v1/pets/" + testPetID + "/access/walkers", `{"email":"walter@example.com"}`, http.StatusNoContent},
 		{"tag ok", func(*stubAccessUC) {}, http.MethodPost, "/v1/access/requests/by-tag", `{"code":"K7M2Q9XR4P"}`, http.StatusAccepted},
 	}
@@ -263,5 +265,37 @@ func TestAccessHTTP_RequiresAuthentication(t *testing.T) {
 		if w := doAccess(engine, tc.method, tc.path, ""); w.Code != http.StatusUnauthorized {
 			t.Fatalf("%s %s status=%d", tc.method, tc.path, w.Code)
 		}
+	}
+}
+
+func TestAccessHTTP_InviteRateLimitedPerOwner(t *testing.T) {
+	limiter, err := ratelimit.NewMemory(ratelimit.Config{Scopes: ratelimit.AccessScopes(), MaxEntries: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc := &stubAccessUC{}
+	owner := accessEngine(uc, accessOwnerID, limiter)
+	path := "/v1/pets/" + testPetID + "/access/walkers"
+	limit := ratelimit.AccessScopes()[ports.AccessWalkerInviteLimit].Limit
+	for i := 0; i < limit; i++ {
+		if w := doAccess(owner, http.MethodPost, path, `{"email":"walter@example.com"}`); w.Code != http.StatusNoContent {
+			t.Fatalf("invite %d status=%d body=%s", i, w.Code, w.Body.String())
+		}
+	}
+	w := doAccess(owner, http.MethodPost, path, `{"email":"walter@example.com"}`)
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" ||
+		!strings.Contains(w.Header().Get("Content-Type"), "application/problem+json") {
+		t.Fatalf("over limit status=%d retry=%q ct=%q", w.Code, w.Header().Get("Retry-After"), w.Header().Get("Content-Type"))
+	}
+	if len(uc.calls) != limit {
+		t.Fatalf("service reached %d times, want %d", len(uc.calls), limit)
+	}
+	// The invite quota is per owner and separate from the chip quota.
+	other := accessEngine(uc, accessStrangerID, limiter)
+	if w := doAccess(other, http.MethodPost, path, `{"email":"walter@example.com"}`); w.Code != http.StatusNotFound {
+		t.Fatalf("other owner status=%d, want 404 from the service (not 429)", w.Code)
+	}
+	if w := doAccess(owner, http.MethodPost, "/v1/access/requests/by-chip", `{"chip":"900123456789012"}`); w.Code != http.StatusAccepted {
+		t.Fatalf("chip after invite quota status=%d", w.Code)
 	}
 }

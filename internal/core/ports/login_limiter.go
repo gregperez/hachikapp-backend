@@ -26,6 +26,9 @@ const (
 
 	// AccessChipLookupLimit caps chip-based access requests per vet account.
 	AccessChipLookupLimit LoginLimitScope = "access_chip_lookup"
+	// AccessWalkerInviteLimit caps walker invitations per owner account, so the
+	// distinct answers for other account types cannot be used to enumerate emails.
+	AccessWalkerInviteLimit LoginLimitScope = "access_walker_invite"
 )
 
 // LoginLimitResult reports whether a request may proceed.
