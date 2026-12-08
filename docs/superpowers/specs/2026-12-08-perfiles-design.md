@@ -165,3 +165,15 @@ Desde la ficha de su paciente usa el mismo formulario de vacuna del dueño. El n
 ## 11. Lo que queda para el builder
 
 Nombres exactos de tablas, columnas y rutas; cómo se extiende la restricción de `notifications`; si el enlace de contraseña reutiliza un flujo de recuperación ya existente; cómo expone el login el tipo de cuenta al frontend; el orden de las tareas entre backend y frontend; las pruebas, que siguen las del resto del repo.
+
+## 12. Precisiones tras la revisión del lector externo (todas son decisiones mías)
+
+1. **Vacunas firmadas y recordatorios.** El veterinario usa el mismo formulario del dueño, incluidos periodicidad y próxima fecha manual. La dosis firmada compite en la serie como cualquier otra y los recordatorios siguen llegando al dueño. `owner_id` sigue siendo el dueño de la mascota; la persona que firma va en un campo aparte. Si el veterinario ya no tiene acceso y la dosis quedó mal, el dueño no puede corregirla; sí puede registrar una dosis nueva más reciente en la misma serie, que pasa a mandar los recordatorios.
+2. **Chips repetidos entre dueños.** La solicitud muestra al dueño el nombre y la clínica del veterinario, para que juzgue. La solicitud es por mascota, nunca por chip, y el bloqueo de 30 días tras un rechazo es por (veterinario, mascota). Un dueño que registra el chip de otro solo recibe solicitudes de su propia mascota; no ve las de la otra.
+3. **Campos por perfil (lista blanca).**
+   - Veterinario: todo lo de la mascota (incluidos cirugías, peso, nacimiento y chip) y del dueño solo el nombre. Sin comuna, dirección ni teléfonos.
+   - Paseador: foto, rasgos, alergias, condiciones, temperamento, nombre del dueño y sus teléfonos (principal y alternativo), y nombre y teléfono del segundo dueño si existe. Sin comuna, dirección, chip, cirugías, peso ni visibilidad pública.
+4. **Roles y acceso.** Las cuentas de veterinario y paseador no reciben ningún rol administrativo y solo llegan a las rutas nuevas de acceso compartido; las rutas de mascotas del dueño siguen acotadas a su dueño. No pueden enlazar ni iniciar sesión con Google en este proyecto. La invitación es de un solo uso y vence a los 7 días; abrirla confirma el correo.
+5. **Veterinario sin verificación.** El estado se calcula al leer, sin tocar los accesos. El dueño lo ve como "veterinario suspendido", sin permisos; sus solicitudes pendientes no se pueden aprobar mientras tanto. Al restituirlo todo vuelve a su estado.
+6. **Borrados.** Eliminar una mascota borra todo lo suyo, también las dosis firmadas. Si se elimina la cuenta de un veterinario, sus dosis firmadas se conservan con la copia de su firma y el vínculo a la cuenta queda vacío; sus accesos se eliminan. Los comentarios de un paseador eliminado se conservan en la ficha con su nombre guardado.
+7. **Varios paseadores.** Puede haber varios por mascota. Invitar de nuevo a quien tuvo un acceso quitado crea una fila nueva.
