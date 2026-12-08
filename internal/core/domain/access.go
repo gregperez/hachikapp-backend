@@ -5,6 +5,10 @@ import (
 	"time"
 )
 
+// AccessRequestCooldown is how long a vet must wait to request the same pet
+// again after its owner rejected a request.
+const AccessRequestCooldown = 30 * 24 * time.Hour
+
 // AccountType is the kind of account a user holds. It never changes after signup.
 type AccountType string
 
@@ -73,4 +77,33 @@ var (
 
 	// ErrCommentLimit is returned when a walker exceeds the comment limit.
 	ErrCommentLimit = errors.New("comment limit reached")
+
+	// ErrVetNotVerified is returned when an account that is not a verified vet
+	// asks for access to a pet (maps to HTTP 403).
+	ErrVetNotVerified = errors.New("only verified vets can request access")
+
+	// ErrInvitationsUnavailable is returned when a walker invitation needs a new
+	// account and no inviter is configured (maps to HTTP 503).
+	ErrInvitationsUnavailable = errors.New("walker invitations are unavailable")
 )
+
+// AccessEntry is one row of a pet's "who has access" list as its owner sees
+// it: the access plus the person's display data. For a vet, Name and Clinic
+// come from the profile and Verified is false while the vet is suspended.
+type AccessEntry struct {
+	Access   PetAccess
+	Name     string
+	Clinic   string
+	Verified bool
+}
+
+// NormalizeChipQuery strips the separators people type in a chip number and
+// checks it has the format pets store (digits only, MinPetChipDigits to
+// MaxPetChipDigits long).
+func NormalizeChipQuery(raw string) (string, bool) {
+	chip := stripChipSeparators(raw)
+	if !isDigits(chip) || len(chip) < MinPetChipDigits || len(chip) > MaxPetChipDigits {
+		return "", false
+	}
+	return chip, true
+}

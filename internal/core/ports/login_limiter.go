@@ -23,6 +23,9 @@ const (
 	PublicTagContactLimit LoginLimitScope = "public_tag_contact"
 	// PublicTagLocationLimit caps anonymous location shares per client IP.
 	PublicTagLocationLimit LoginLimitScope = "public_tag_location"
+
+	// AccessChipLookupLimit caps chip-based access requests per vet account.
+	AccessChipLookupLimit LoginLimitScope = "access_chip_lookup"
 )
 
 // LoginLimitResult reports whether a request may proceed.

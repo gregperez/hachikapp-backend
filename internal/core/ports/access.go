@@ -40,3 +40,13 @@ type AccessPort interface {
 	// LastRejection returns when the vet's latest request for the pet was rejected.
 	LastRejection(ctx context.Context, vetID, petID string) (time.Time, bool, error)
 }
+
+// WalkerInviter makes sure a walker account exists for an email that has no
+// account yet, and sends it the invitation to set its password.
+type WalkerInviter interface {
+	// EnsureWalker returns the walker account id for email, creating it (and
+	// sending the invitation, which names ownerName and petName) when created
+	// is true. It returns domain.ErrEmailOtherAccountType when the email
+	// already belongs to an account that is not a walker.
+	EnsureWalker(ctx context.Context, email, ownerName, petName string) (userID string, created bool, err error)
+}

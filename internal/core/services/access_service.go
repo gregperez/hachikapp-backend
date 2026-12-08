@@ -1,0 +1,308 @@
+package services
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/mail"
+	"strings"
+	"time"
+
+	"github.com/gregperez/hachikapp-backend/internal/core"
+	"github.com/gregperez/hachikapp-backend/internal/core/domain"
+	"github.com/gregperez/hachikapp-backend/internal/core/ports"
+)
+
+// maxChipMatches caps how many pets one chip request acts on. Chips are unique
+// per account, so more than a handful of owners sharing one is already abuse.
+const maxChipMatches = 20
+
+const maxEmailLen = 254
+
+// AccessService implements the pet access use cases: vet requests, walker
+// invitations and the owner's review. Every pet or access that is not the
+// caller's behaves as domain.ErrNotFound.
+type AccessService struct {
+	access  ports.AccessPort
+	pets    ports.PetPort
+	tags    ports.TagPort
+	users   ports.UserPort
+	audit   ports.AccessAuditor
+	inviter ports.WalkerInviter
+	now     func() time.Time
+}
+
+var _ core.AccessUseCase = (*AccessService)(nil)
+
+// NewAccessService builds the service. A nil auditor discards events. Without
+// a WalkerInviter (see WithWalkerInviter) only emails that already belong to a
+// walker can be invited.
+func NewAccessService(access ports.AccessPort, pets ports.PetPort, tags ports.TagPort, users ports.UserPort, audit ports.AccessAuditor) *AccessService {
+	if audit == nil {
+		audit = ports.NoopAuditor{}
+	}
+	return &AccessService{
+		access: access, pets: pets, tags: tags, users: users, audit: audit,
+		now: func() time.Time { return time.Now().UTC() },
+	}
+}
+
+// WithWalkerInviter sets who creates and invites new walker accounts.
+func (s *AccessService) WithWalkerInviter(inviter ports.WalkerInviter) *AccessService {
+	s.inviter = inviter
+	return s
+}
+
+// WithClock replaces the time source (tests).
+func (s *AccessService) WithClock(now func() time.Time) *AccessService {
+	s.now = now
+	return s
+}
+
+func (s *AccessService) RequestByTag(ctx context.Context, vetID, tagCode string) error {
+	if err := s.requireVerifiedVet(ctx, vetID); err != nil {
+		return err
+	}
+	code, ok := domain.NormalizeTagCode(tagCode)
+	if !ok {
+		return domain.ErrNotFound
+	}
+	tag, err := s.tags.GetByCode(ctx, code)
+	if err != nil {
+		return err
+	}
+	if tag.Status != domain.TagStatusActive {
+		return domain.ErrNotFound
+	}
+	pet, err := s.pets.GetForOwner(ctx, tag.OwnerID, tag.PetID)
+	if err != nil {
+		return err
+	}
+	cooling, err := s.inCooldown(ctx, vetID, pet.ID)
+	if err != nil {
+		return err
+	}
+	if cooling {
+		return domain.ErrAccessCooldown
+	}
+	return s.request(ctx, vetID, pet.ID)
+}
+
+// RequestByChip opens one request per pet with the chip (at most
+// maxChipMatches). It answers nil whether 0, 1 or N pets matched; the only
+// distinct outcome is ErrAccessCooldown when every match is a pet whose owner
+// rejected this vet in the last 30 days, which tells the vet nothing beyond the
+// rejections it was already notified of.
+func (s *AccessService) RequestByChip(ctx context.Context, vetID, chip string) error {
+	if err := s.requireVerifiedVet(ctx, vetID); err != nil {
+		return err
+	}
+	normalized, ok := domain.NormalizeChipQuery(chip)
+	if !ok {
+		return &domain.PetValidationError{Issues: []domain.PetFieldIssue{{Field: "chip", Code: "format"}}}
+	}
+	pets, err := s.access.FindPetsByChip(ctx, normalized)
+	if err != nil {
+		return fmt.Errorf("find pets by chip: %w", err)
+	}
+	if len(pets) > maxChipMatches {
+		pets = pets[:maxChipMatches]
+	}
+	cooling := 0
+	for _, pet := range pets {
+		blocked, err := s.inCooldown(ctx, vetID, pet.ID)
+		if err != nil {
+			return err
+		}
+		if blocked {
+			cooling++
+			continue
+		}
+		// A pet deleted since the lookup is simply skipped.
+		if err := s.request(ctx, vetID, pet.ID); err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return err
+		}
+	}
+	if len(pets) > 0 && cooling == len(pets) {
+		return domain.ErrAccessCooldown
+	}
+	return nil
+}
+
+func (s *AccessService) InviteWalker(ctx context.Context, ownerID, petID, email string) error {
+	pet, err := s.ownedPet(ctx, ownerID, petID)
+	if err != nil {
+		return err
+	}
+	email, ok := normalizeInviteEmail(email)
+	if !ok {
+		return &domain.PetValidationError{Issues: []domain.PetFieldIssue{{Field: "email", Code: "format"}}}
+	}
+	existing, err := s.users.FindByEmail(ctx, email)
+	if err != nil {
+		return fmt.Errorf("find invited user: %w", err)
+	}
+	walkerID := existing.GetId()
+	if walkerID == "" {
+		if s.inviter == nil {
+			return domain.ErrInvitationsUnavailable
+		}
+		owner, err := s.users.FindById(ctx, ownerID)
+		if err != nil {
+			return fmt.Errorf("find owner: %w", err)
+		}
+		walkerID, _, err = s.inviter.EnsureWalker(ctx, email, owner.GetName(), pet.Name)
+		if err != nil {
+			return err
+		}
+	}
+	// One email, one account type: only a walker account may get walker access.
+	profile, err := s.access.GetProfile(ctx, walkerID)
+	if err != nil {
+		return fmt.Errorf("get invited profile: %w", err)
+	}
+	if profile.AccountType != domain.AccountWalker {
+		return domain.ErrEmailOtherAccountType
+	}
+	granted, err := s.access.Grant(ctx, pet.ID, walkerID, domain.AccountWalker, s.now())
+	if err != nil {
+		return err
+	}
+	if granted.Kind != domain.AccountWalker {
+		// Grant returns an open row of another kind unchanged; never treat it as granted.
+		return domain.ErrEmailOtherAccountType
+	}
+	s.audit.AccessChange(ctx, "access_invite", ownerID, granted.ID)
+	return nil
+}
+
+func (s *AccessService) ListForPet(ctx context.Context, ownerID, petID string) ([]domain.AccessEntry, error) {
+	if _, err := s.ownedPet(ctx, ownerID, petID); err != nil {
+		return nil, err
+	}
+	rows, err := s.access.ListForPet(ctx, ownerID, petID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.AccessEntry, 0, len(rows))
+	for _, row := range rows {
+		entry, err := s.entry(ctx, row)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
+func (s *AccessService) Decide(ctx context.Context, ownerID, accessID string, approve bool) error {
+	if strings.TrimSpace(ownerID) == "" {
+		return domain.ErrForbidden
+	}
+	if !isPetID(accessID) {
+		return domain.ErrNotFound
+	}
+	decided, err := s.access.Decide(ctx, ownerID, accessID, approve, s.now())
+	if err != nil {
+		return err
+	}
+	action := "access_reject"
+	if approve {
+		action = "access_approve"
+	}
+	s.audit.AccessChange(ctx, action, ownerID, decided.ID)
+	return nil
+}
+
+func (s *AccessService) Revoke(ctx context.Context, ownerID, accessID string) error {
+	if strings.TrimSpace(ownerID) == "" {
+		return domain.ErrForbidden
+	}
+	if !isPetID(accessID) {
+		return domain.ErrNotFound
+	}
+	revoked, err := s.access.Revoke(ctx, ownerID, accessID, s.now())
+	if err != nil {
+		return err
+	}
+	s.audit.AccessChange(ctx, "access_revoke", ownerID, revoked.ID)
+	return nil
+}
+
+// request opens (or finds) the vet's request for the pet and audits a pending one.
+func (s *AccessService) request(ctx context.Context, vetID, petID string) error {
+	row, err := s.access.CreateRequest(ctx, petID, vetID, s.now())
+	if err != nil {
+		return err
+	}
+	if row.Status == domain.AccessPending {
+		s.audit.AccessChange(ctx, "access_request", vetID, row.ID)
+	}
+	return nil
+}
+
+func (s *AccessService) requireVerifiedVet(ctx context.Context, userID string) error {
+	if strings.TrimSpace(userID) == "" {
+		return domain.ErrForbidden
+	}
+	profile, err := s.access.GetProfile(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("get requester profile: %w", err)
+	}
+	if !profile.IsVerifiedVet() {
+		return domain.ErrVetNotVerified
+	}
+	return nil
+}
+
+func (s *AccessService) inCooldown(ctx context.Context, vetID, petID string) (bool, error) {
+	at, rejected, err := s.access.LastRejection(ctx, vetID, petID)
+	if err != nil {
+		return false, fmt.Errorf("last rejection: %w", err)
+	}
+	return rejected && s.now().Sub(at) < domain.AccessRequestCooldown, nil
+}
+
+func (s *AccessService) ownedPet(ctx context.Context, ownerID, petID string) (domain.Pet, error) {
+	if strings.TrimSpace(ownerID) == "" {
+		return domain.Pet{}, domain.ErrForbidden
+	}
+	if !isPetID(petID) {
+		return domain.Pet{}, domain.ErrNotFound
+	}
+	return s.pets.GetForOwner(ctx, ownerID, petID)
+}
+
+func (s *AccessService) entry(ctx context.Context, row domain.PetAccess) (domain.AccessEntry, error) {
+	entry := domain.AccessEntry{Access: row}
+	if row.Kind == domain.AccountVet {
+		profile, err := s.access.GetProfile(ctx, row.UserID)
+		if err != nil {
+			return domain.AccessEntry{}, fmt.Errorf("get vet profile: %w", err)
+		}
+		entry.Name = profile.ProfessionalName
+		entry.Clinic = profile.Clinic
+		entry.Verified = profile.IsVerifiedVet()
+		return entry, nil
+	}
+	user, err := s.users.FindById(ctx, row.UserID)
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		return domain.AccessEntry{}, fmt.Errorf("get walker: %w", err)
+	}
+	entry.Name = user.GetName()
+	return entry, nil
+}
+
+// normalizeInviteEmail trims the address and accepts only a bare address
+// (no display name), at most maxEmailLen long.
+func normalizeInviteEmail(raw string) (string, bool) {
+	email := strings.TrimSpace(raw)
+	if email == "" || len(email) > maxEmailLen {
+		return "", false
+	}
+	addr, err := mail.ParseAddress(email)
+	if err != nil || addr.Name != "" || addr.Address != email {
+		return "", false
+	}
+	return email, true
+}

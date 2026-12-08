@@ -20,6 +20,7 @@ const (
 	AuditSubjectOIDC     = "oidc"
 	AuditSubjectSystem   = "system"
 	AuditSubjectSettings = "settings"
+	AuditSubjectAccess   = "pet_access"
 )
 
 const (
@@ -72,6 +73,14 @@ var allowedAuditActions = map[string]string{
 	"set_admin_flag":  AuditCategoryPrivilege,
 	"set_active":      AuditCategoryPrivilege,
 	"update_settings": AuditCategoryPrivilege,
+	// set_verification is emitted by UserService.SetVerification.
+	"set_verification": AuditCategoryPrivilege,
+	// Pet access lifecycle (Perfiles); the subject is the pet_access id.
+	"access_request": AuditCategoryPrivilege,
+	"access_approve": AuditCategoryPrivilege,
+	"access_reject":  AuditCategoryPrivilege,
+	"access_invite":  AuditCategoryPrivilege,
+	"access_revoke":  AuditCategoryPrivilege,
 }
 
 var allowedAuditMetadataKeys = map[string]struct{}{

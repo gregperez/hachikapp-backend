@@ -47,3 +47,49 @@ func TestRecorderPersistFailureDoesNotPanicAndLogs(t *testing.T) {
 		t.Fatalf("leaked secret: %s", body)
 	}
 }
+
+type memStore struct {
+	failStore
+	events []domain.AuditEvent
+}
+
+func (m *memStore) Insert(_ context.Context, e domain.AuditEvent) error {
+	m.events = append(m.events, e)
+	return nil
+}
+
+func TestAccessChangePersistsWithAccessSubject(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	store := &memStore{}
+	rec, err := audit.NewRecorder(slog.New(slog.NewJSONHandler(&buf, nil)), store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"access_request", "access_approve", "access_reject", "access_invite", "access_revoke"} {
+		rec.AccessChange(context.Background(), action, "actor-1", "access-1")
+	}
+	rec.AccessChange(context.Background(), "access_unknown", "actor-1", "access-1")
+	if len(store.events) != 5 {
+		t.Fatalf("events=%d, want 5 (unknown action dropped)", len(store.events))
+	}
+	e := store.events[0]
+	if e.Action != "access_request" || e.Category != domain.AuditCategoryPrivilege || e.ActorID != "actor-1" ||
+		e.SubjectType != domain.AuditSubjectAccess || e.SubjectID != "access-1" || e.Outcome != domain.AuditOutcomeSuccess {
+		t.Fatalf("event=%+v", e)
+	}
+}
+
+func TestSetVerificationIsAKnownAction(t *testing.T) {
+	t.Parallel()
+	store := &memStore{}
+	rec, err := audit.NewRecorder(slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)), store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flag := true
+	rec.PrivilegeChange(context.Background(), "set_verification", "admin-1", "vet-1", nil, &flag)
+	if len(store.events) != 1 {
+		t.Fatalf("set_verification was dropped: %d events", len(store.events))
+	}
+}

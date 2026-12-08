@@ -188,7 +188,8 @@ func (a *Application) wire(opts Options) error {
 		return fmt.Errorf("authorization service: %w", err)
 	}
 	blocklist := passwordcheck.NewOffline(opts.Config.Auth.PasswordBlocklist)
-	userUseCase := services.NewUserService(users, validation, recorder, blocklist).WithAccess(accessstore.New(a.DB))
+	accessStore := accessstore.New(a.DB)
+	userUseCase := services.NewUserService(users, validation, recorder, blocklist).WithAccess(accessStore)
 	sessionUseCase := services.NewSessionService(refreshStore)
 	auditUseCase := services.NewAuditService(auditStore)
 	settingsUseCase := services.NewSettingsService(settingsStore, recorder)
@@ -205,6 +206,9 @@ func (a *Application) wire(opts Options) error {
 	publicTagUseCase := services.NewPublicTagService(tagStore, tagStore, petStore, photoStore, []byte(opts.Config.Public.VisitorPepper), rand.Reader).
 		WithEmailNotifications(opts.Config.Notifications.Enabled)
 	notificationUseCase := services.NewNotificationService(notifystore.New(a.DB), nil)
+	// No WalkerInviter yet: inviting an email without an account answers
+	// "invitations unavailable" (503) until the invitation flow is wired.
+	accessUseCase := services.NewAccessService(accessStore, petStore, tagStore, users, recorder)
 	a.Mailer = mailer.FromConfig(opts.Config, a.Logger)
 	mailerKind := "log"
 	if opts.Config.Notifications.SMTP.Host != "" {
@@ -241,6 +245,14 @@ func (a *Application) wire(opts Options) error {
 	})
 	if err != nil {
 		return fmt.Errorf("public limiter: %w", err)
+	}
+	// Separate instance keyed by vet account id (chip lookups).
+	accessLimiter, err := ratelimit.NewMemory(ratelimit.Config{
+		Scopes:     ratelimit.AccessScopes(),
+		MaxEntries: opts.Config.Auth.RateLimitMaxEntries,
+	})
+	if err != nil {
+		return fmt.Errorf("access limiter: %w", err)
 	}
 	originResolver, err := controller.NewClientOriginResolver(opts.Config.Auth.TrustedProxyCIDRs)
 	if err != nil {
@@ -282,6 +294,8 @@ func (a *Application) wire(opts Options) error {
 				Tags:           tagUseCase,
 				PublicTags:     publicTagUseCase,
 				Notifications:  notificationUseCase,
+				Access:         accessUseCase,
+				AccessLimiter:  accessLimiter,
 				PublicBaseURL:  opts.Config.Public.BaseURL,
 				VisitorPepper:  []byte(opts.Config.Public.VisitorPepper),
 			})
@@ -435,6 +449,8 @@ type routeDeps struct {
 	Tags           core.TagUseCase
 	PublicTags     core.PublicTagUseCase
 	Notifications  core.NotificationUseCase
+	Access         core.AccessUseCase
+	AccessLimiter  ports.LoginLimiter
 	PublicBaseURL  string
 	VisitorPepper  []byte
 }
@@ -471,6 +487,7 @@ func registerRoutes(r *gin.Engine, deps routeDeps) {
 	controller.NewNotificationController(deps.Authz, deps.Notifications, r).RunController()
 	controller.NewTagAdminController(deps.Authz, deps.Tags, deps.PublicBaseURL, r).RunController()
 	controller.NewPublicTagController(deps.PublicTags, deps.PublicLimiter, deps.OriginResolver, deps.VisitorPepper, r).RunController()
+	controller.NewAccessController(deps.Authz, deps.Access, deps.AccessLimiter, r).RunController()
 }
 
 func (a *Application) wireOIDC(
