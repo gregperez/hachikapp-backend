@@ -15,8 +15,9 @@ import (
 // memAccess keeps profiles in memory; the embedded port panics on any other use.
 type memAccess struct {
 	ports.AccessPort
-	profiles map[string]domain.Profile
-	upserts  int
+	profiles  map[string]domain.Profile
+	upserts   int
+	upsertErr error
 }
 
 func newMemAccess() *memAccess { return &memAccess{profiles: map[string]domain.Profile{}} }
@@ -29,6 +30,9 @@ func (m *memAccess) GetProfile(_ context.Context, userID string) (domain.Profile
 }
 
 func (m *memAccess) UpsertProfile(_ context.Context, p domain.Profile) (domain.Profile, error) {
+	if m.upsertErr != nil {
+		return domain.Profile{}, m.upsertErr
+	}
 	m.upserts++
 	m.profiles[p.UserID] = p
 	return p, nil
@@ -169,5 +173,89 @@ func TestSetVerification_AlreadyVerifiedKeepsOriginalDate(t *testing.T) {
 	}
 	if got := access.profiles["vet-1"].VerifiedAt; got == nil || !got.Equal(first) || access.upserts != 0 {
 		t.Fatalf("verifiedAt=%v upserts=%d", got, access.upserts)
+	}
+}
+
+func TestCreateUser_UpsertFailureLeavesNoUsableAccount(t *testing.T) {
+	t.Parallel()
+	svc, repo, access := newProfileService()
+	boom := errors.New("profile store down")
+	access.upsertErr = boom
+	err := svc.CreateWithProfile(context.Background(), newVetUser(), vetProfile())
+	if !errors.Is(err, boom) {
+		t.Fatalf("err=%v", err)
+	}
+	if len(repo.revoked) != 1 || repo.revoked[0] != "new-id" {
+		t.Fatalf("created account must be deactivated, revoked=%v", repo.revoked)
+	}
+	if u, _ := repo.FindById(context.Background(), "new-id"); u.GetActive() {
+		t.Fatal("account must not stay active")
+	}
+}
+
+func TestSetVerification_AuditsOnlyRealChanges(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := newMemUsers()
+	access := newMemAccess()
+	audit := &memAudit{}
+	svc := services.NewUserService(repo, nil, audit).WithAccess(access)
+	repo.put(domain.User{UserGeneric: authBaseDomain.NewUserGeneric("vet-1", "Vera", "v@ex.com", nil, false, true)})
+	access.profiles["vet-1"] = domain.Profile{UserID: "vet-1", AccountType: domain.AccountVet}
+
+	if err := svc.SetVerification(ctx, "admin-1", "vet-1", true); err != nil {
+		t.Fatal(err)
+	}
+	if len(audit.logs) != 1 || audit.logs[0] != "set_verification:admin-1:vet-1" {
+		t.Fatalf("audit=%v", audit.logs)
+	}
+	if err := svc.SetVerification(ctx, "admin-1", "vet-1", true); err != nil {
+		t.Fatal(err)
+	}
+	if len(audit.logs) != 1 {
+		t.Fatalf("no-op must not audit: %v", audit.logs)
+	}
+	if err := svc.SetVerification(ctx, "admin-1", "vet-1", false); err != nil {
+		t.Fatal(err)
+	}
+	if len(audit.logs) != 2 {
+		t.Fatalf("unverify must audit: %v", audit.logs)
+	}
+}
+
+func TestPrivilegesRejectedForVetAndWalker(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []domain.AccountType{domain.AccountVet, domain.AccountWalker} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := context.Background()
+			repo := newMemUsers()
+			access := newMemAccess()
+			svc := services.NewUserService(repo, nil, nil).WithAccess(access)
+			repo.put(domain.User{UserGeneric: authBaseDomain.NewUserGeneric("u1", "X", "x@ex.com", nil, false, true)})
+			access.profiles["u1"] = domain.Profile{UserID: "u1", AccountType: kind}
+			if err := svc.AssignRoles(ctx, "admin", "u1", []string{"r1"}); !errors.Is(err, domain.ErrInvalidProfile) {
+				t.Fatalf("AssignRoles err=%v", err)
+			}
+			if err := svc.SetAdminFlag(ctx, "admin", "u1", true); !errors.Is(err, domain.ErrInvalidProfile) {
+				t.Fatalf("SetAdminFlag err=%v", err)
+			}
+			if got, _ := repo.FindById(ctx, "u1"); got.GetIsAdmin() || len(got.GetRole()) != 0 {
+				t.Fatalf("privileges leaked: %+v", got)
+			}
+		})
+	}
+}
+
+func TestPrivilegesStillWorkForOwner(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := newMemUsers()
+	svc := services.NewUserService(repo, nil, nil).WithAccess(newMemAccess())
+	repo.put(domain.User{UserGeneric: authBaseDomain.NewUserGeneric("u1", "X", "x@ex.com", nil, false, true)})
+	if err := svc.AssignRoles(ctx, "admin", "u1", []string{"r1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SetAdminFlag(ctx, "admin", "u1", true); err != nil {
+		t.Fatal(err)
 	}
 }

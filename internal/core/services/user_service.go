@@ -123,23 +123,52 @@ func (s *UserService) CreateWithProfile(ctx context.Context, user domain.User, p
 		return nil
 	}
 	// Save does not return the new id and the profile lives in another table, so
-	// the account exists as an owner if this second step fails.
+	// any failure from here on must not leave a usable owner account behind.
 	created, err := s.userRepository.FindByEmail(ctx, user.GetEmail())
+	if err == nil && created.GetId() == "" {
+		err = domain.ErrNotFound
+	}
 	if err != nil {
+		s.deactivateByEmail(ctx, user.GetEmail())
 		return err
 	}
-	if created.GetId() == "" {
-		return domain.ErrNotFound
-	}
 	verifiedAt := s.now().UTC()
-	_, err = s.access.UpsertProfile(ctx, domain.Profile{
+	if _, err := s.access.UpsertProfile(ctx, domain.Profile{
 		UserID:           created.GetId(),
 		AccountType:      domain.AccountVet,
 		ProfessionalName: name,
 		Clinic:           clinic,
 		VerifiedAt:       &verifiedAt,
-	})
-	return err
+	}); err != nil {
+		s.deactivateByEmail(ctx, user.GetEmail())
+		return err
+	}
+	return nil
+}
+
+// deactivateByEmail is the compensating action of a half-created vet. UserPort
+// has no delete, so the account is deactivated and its sessions revoked; it can
+// no longer log in, and a retry with the same email answers a visible conflict.
+// It is best effort: the caller returns the original error.
+func (s *UserService) deactivateByEmail(ctx context.Context, email string) {
+	ctx = context.WithoutCancel(ctx)
+	created, err := s.userRepository.FindByEmail(ctx, email)
+	if err != nil || created.GetId() == "" {
+		return
+	}
+	_ = s.userRepository.DeactivateAndRevokeSessions(ctx, created.GetId())
+}
+
+// rejectNonOwner keeps administrative privileges away from vet and walker accounts.
+func (s *UserService) rejectNonOwner(ctx context.Context, userID string) error {
+	profile, err := s.ProfileOf(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if profile.AccountType != domain.AccountOwner {
+		return domain.ErrInvalidProfile
+	}
+	return nil
 }
 
 func (s *UserService) ProfileOf(ctx context.Context, userID string) (domain.Profile, error) {
@@ -174,8 +203,12 @@ func (s *UserService) SetVerification(ctx context.Context, actorID, userID strin
 	default:
 		return nil
 	}
-	_, err = s.access.UpsertProfile(ctx, profile)
-	return err
+	if _, err = s.access.UpsertProfile(ctx, profile); err != nil {
+		return err
+	}
+	flag := verified
+	s.audit.PrivilegeChange(ctx, "set_verification", actorID, userID, nil, &flag)
+	return nil
 }
 
 func (s *UserService) FindById(ctx context.Context, id string) (domain.User, error) {
@@ -229,6 +262,9 @@ func (s *UserService) AssignRoles(ctx context.Context, actorID, userID string, r
 	if err != nil {
 		return err
 	}
+	if err := s.rejectNonOwner(ctx, userID); err != nil {
+		return err
+	}
 	roles := make([]authBaseDomain.Role, 0, len(roleIDs))
 	for _, id := range roleIDs {
 		roles = append(roles, authBaseDomain.Role{Base: authBaseDomain.Base{Id: id, Active: true}})
@@ -253,6 +289,9 @@ func (s *UserService) AssignRoles(ctx context.Context, actorID, userID string, r
 func (s *UserService) SetAdminFlag(ctx context.Context, actorID, userID string, isAdmin bool) error {
 	existing, err := s.userRepository.FindFullById(ctx, userID)
 	if err != nil {
+		return err
+	}
+	if err := s.rejectNonOwner(ctx, userID); err != nil {
 		return err
 	}
 	if existing.GetIsAdmin() == isAdmin {
