@@ -603,3 +603,52 @@ func TestLogin_PendingEmailLookupErrorIsReturned(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 }
+
+// For an active account the answer does only the limits and the state
+// lookup, like for any other email; the link, its audit and the email happen
+// in the background job.
+func TestRecovery_ForgotRequestPathWritesNothing(t *testing.T) {
+	t.Parallel()
+	f := newRecoveryFixture(t)
+	f.activeAccount()
+	jobs := &heldJobs{}
+	f.svc.WithJobs(jobs)
+	if err := f.svc.Forgot(context.Background(), recoveryEmail, signupIP); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.store.tokens) != 0 || len(f.audit.entries()) != 0 || f.mail.count() != 0 || len(jobs.jobs) != 1 {
+		t.Fatalf("request path wrote: tokens=%d audit=%v mails=%d jobs=%d",
+			len(f.store.tokens), f.audit.entries(), f.mail.count(), len(jobs.jobs))
+	}
+	jobs.run(t)
+	if len(f.store.open(recoveryUserID, domain.TokenResetPassword, f.now)) != 1 || f.mail.count() != 1 ||
+		len(f.audit.entries()) != 1 {
+		t.Fatalf("job: tokens=%d mails=%d audit=%v", len(f.store.tokens), f.mail.count(), f.audit.entries())
+	}
+	// Other emails enqueue nothing.
+	if err := f.svc.Forgot(context.Background(), "nadie@example.test", signupIP); err != nil || len(jobs.jobs) != 0 {
+		t.Fatalf("unknown email: err=%v jobs=%d", err, len(jobs.jobs))
+	}
+}
+
+func TestRecovery_PasswordChangedNoticeIsSentInTheBackground(t *testing.T) {
+	t.Parallel()
+	f := newRecoveryFixture(t)
+	f.activeAccount()
+	if err := f.svc.Forgot(context.Background(), recoveryEmail, signupIP); err != nil {
+		t.Fatal(err)
+	}
+	token := resetTokenFrom(t, f.mail.last())
+	jobs := &heldJobs{}
+	f.svc.WithJobs(jobs)
+	if err := f.svc.Reset(context.Background(), token, "Una-Clave-Nueva-Larga"); err != nil {
+		t.Fatal(err)
+	}
+	if f.mail.count() != 1 || len(jobs.jobs) != 1 {
+		t.Fatalf("mails=%d jobs=%d, want the notice queued", f.mail.count(), len(jobs.jobs))
+	}
+	jobs.run(t)
+	if f.mail.count() != 2 {
+		t.Fatalf("mails=%d after the job", f.mail.count())
+	}
+}

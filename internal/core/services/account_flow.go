@@ -22,10 +22,33 @@ type accountFlow struct {
 	pepper  []byte
 	random  io.Reader
 	logger  *slog.Logger
+	jobs    ports.BackgroundJobs
 }
 
 func newAccountFlow(limiter ports.LoginLimiter, pepper []byte, random io.Reader) accountFlow {
-	return accountFlow{limiter: limiter, pepper: pepper, random: random, logger: slog.New(slog.DiscardHandler)}
+	return accountFlow{limiter: limiter, pepper: pepper, random: random,
+		logger: slog.New(slog.DiscardHandler), jobs: ports.InlineJobs{}}
+}
+
+// setJobs sets where the work after the account state lookup runs; nil runs
+// it inline.
+func (f *accountFlow) setJobs(jobs ports.BackgroundJobs) {
+	if jobs == nil {
+		jobs = ports.InlineJobs{}
+	}
+	f.jobs = jobs
+}
+
+// background hands work to the background jobs. Its failures, and a failure
+// to hand it over, are logged like drop and never reach the answer: once the
+// account state is known every email gets the same answer in the same time.
+func (f *accountFlow) background(ctx context.Context, scope, userID string, work func(context.Context) error) {
+	err := f.jobs.Run(ctx, func(ctx context.Context) error {
+		return f.drop(ctx, scope, userID, work(ctx))
+	})
+	if err != nil {
+		_ = f.drop(ctx, scope, userID, stepError{"enqueue", err})
+	}
 }
 
 // setLogger sets where failures answered as success are logged; nil

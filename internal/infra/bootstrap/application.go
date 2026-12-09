@@ -79,7 +79,7 @@ type Application struct {
 	UserUseCase  core.UserUseCase
 
 	refreshStore     *refreshstore.Store
-	accountMailer    *mailer.Async
+	accountJobs      *mailer.Async
 	sessionPurger    *applifecycle.ExpiredSessionPurger
 	auditPurger      *applifecycle.AuditEventPurger
 	oidcPurger       *applifecycle.OIDCTransactionPurger
@@ -238,7 +238,7 @@ func (a *Application) wire(opts Options) error {
 	// pending signup so an old verification link cannot reactivate it.
 	accountStore := accounttokenstore.New(a.DB, refreshStore)
 	userUseCase.WithPendingSignups(accountStore)
-	accountMailer, err := a.newAccountMailer()
+	accountJobs, err := a.newAccountJobs()
 	if err != nil {
 		return err
 	}
@@ -252,16 +252,18 @@ func (a *Application) wire(opts Options) error {
 		return fmt.Errorf("account limiter: %w", err)
 	}
 	accountPepper := []byte(opts.Config.Public.VisitorPepper)
+	// The account work after the state lookup (link, audit, email) runs in
+	// accountJobs, which sends through the configured mailer.
 	signupUseCase := services.NewSignupService(
-		accountStore, accountMailer, validation, blocklist, accountLimiter, recorder,
+		accountStore, a.Mailer, validation, blocklist, accountLimiter, recorder,
 		accountPepper, opts.Config.Public.BaseURL, opts.Config.Signup.Enabled, rand.Reader,
-	).WithLogger(a.Logger)
+	).WithLogger(a.Logger).WithJobs(accountJobs)
 	// Same hasher as authBase's login (validation), so the dummy hash the
 	// unverified-login check compares against has the same cost.
 	recoveryUseCase := services.NewPasswordRecoveryService(
-		accountStore, users, accountMailer, validation, blocklist, accountLimiter, recorder,
+		accountStore, users, a.Mailer, validation, blocklist, accountLimiter, recorder,
 		accountPepper, opts.Config.Public.BaseURL, rand.Reader,
-	).WithLogger(a.Logger)
+	).WithLogger(a.Logger).WithJobs(accountJobs)
 
 	limiter, err := ratelimit.NewMemory(ratelimit.Config{
 		Scopes: map[ports.LoginLimitScope]ratelimit.ScopeConfig{
@@ -460,11 +462,11 @@ func (a *Application) registerLifecycles(opts Options) {
 		a.App.Register(a.oidcPurger)
 		a.lifecycleNames = append(a.lifecycleNames, "oidc-purger")
 	}
-	if a.accountMailer != nil {
+	if a.accountJobs != nil {
 		// Registered before http: stopped after it, so the emails of the
 		// last requests are still queued and drained.
-		a.App.Register(NewMailerLifecycle(a.accountMailer))
-		a.lifecycleNames = append(a.lifecycleNames, "account-mailer")
+		a.App.Register(NewMailerLifecycle(a.accountJobs))
+		a.lifecycleNames = append(a.lifecycleNames, "account-jobs")
 	}
 	if !opts.SkipListen {
 		a.App.Register(a.HTTP)
@@ -564,27 +566,28 @@ func registerRoutes(r *gin.Engine, deps routeDeps) {
 		deps.OriginResolver, deps.VisitorPepper, r).RunController()
 }
 
-// Account email queue: the signup and recovery answers must not take longer
-// when an email goes out, so their emails are sent in the background.
+// Account job queue: the signup and recovery answers must not take longer
+// when an account has work to do (a link, its audit, an email), so that work
+// runs in the background.
 const (
-	accountMailQueue   = 100
-	accountMailWorkers = 2
-	accountMailTimeout = 30 * time.Second
+	accountJobQueue   = 100
+	accountJobWorkers = 2
+	accountJobTimeout = 30 * time.Second
 )
 
-// newAccountMailer wraps the configured mailer in an Async queue for the
-// account emails (signup, verification, recovery). The development log
-// mailer (never used in production: config validation requires Resend or
-// SMTP there) is used as is: it does no network work to hide.
-func (a *Application) newAccountMailer() (ports.Mailer, error) {
+// newAccountJobs returns where the account work after the state lookup runs:
+// an Async queue in front of the configured mailer. With the development log
+// mailer (never in production: config validation requires Resend or SMTP
+// there) it runs inline: there is no network work to hide.
+func (a *Application) newAccountJobs() (ports.BackgroundJobs, error) {
 	if _, isLog := a.Mailer.(*mailer.Log); isLog {
-		return a.Mailer, nil
+		return ports.InlineJobs{}, nil
 	}
-	async, err := mailer.NewAsync(a.Mailer, a.Logger, accountMailQueue, accountMailWorkers, accountMailTimeout)
+	async, err := mailer.NewAsync(a.Mailer, a.Logger, accountJobQueue, accountJobWorkers, accountJobTimeout)
 	if err != nil {
-		return nil, fmt.Errorf("account mailer: %w", err)
+		return nil, fmt.Errorf("account jobs: %w", err)
 	}
-	a.accountMailer = async
+	a.accountJobs = async
 	return async, nil
 }
 

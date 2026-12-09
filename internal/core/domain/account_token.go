@@ -40,6 +40,11 @@ type AccountToken struct {
 // VerifyEmailTTL is how long an email verification link can be used.
 const VerifyEmailTTL = 24 * time.Hour
 
+// PendingSignupMaxAge is how long a self-registered account waits for its
+// email verification before a new signup for the same email recreates it
+// from scratch.
+const PendingSignupMaxAge = 7 * 24 * time.Hour
+
 // ResetPasswordTTL is how long a password reset link can be used.
 const ResetPasswordTTL = time.Hour
 

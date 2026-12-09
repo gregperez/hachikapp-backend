@@ -38,11 +38,18 @@ type Async struct {
 }
 
 type asyncJob struct {
-	ctx   context.Context
-	email domain.Email
+	ctx context.Context
+	run func(context.Context) error
 }
 
-var _ ports.Mailer = (*Async)(nil)
+var (
+	_ ports.Mailer         = (*Async)(nil)
+	_ ports.BackgroundJobs = (*Async)(nil)
+)
+
+// ErrAsyncQueueFull is returned by Async.Run when the queue is full (the job
+// is dropped and logged).
+var ErrAsyncQueueFull = errors.New("async queue is full")
 
 // NewAsync builds the mailer with workers (at least 1) draining a queue of
 // size queue (at least 1); the workers run from Start, so building it starts
@@ -104,20 +111,35 @@ func isNilMailer(m ports.Mailer) bool {
 	return v.Kind() == reflect.Pointer && v.IsNil()
 }
 
-// Send queues email and returns at once. A full queue drops the email (logged)
-// and returns nil; after Close it returns ErrAsyncClosed.
+// Send queues email for the inner mailer and returns at once. A full queue
+// drops the email (logged) and returns nil; after Close it returns
+// ErrAsyncClosed.
 func (a *Async) Send(ctx context.Context, email domain.Email) error {
+	err := a.Run(ctx, func(ctx context.Context) error { return a.inner.Send(ctx, email) })
+	if errors.Is(err, ErrAsyncQueueFull) {
+		return nil
+	}
+	return err
+}
+
+// Run queues job (work that ends in sending email, such as issuing a link
+// and mailing it) and returns at once; a worker runs it with the same
+// detached, time-bounded context and the same logging as Send. A full queue
+// drops it (logged) and returns ErrAsyncQueueFull; after Close it returns
+// ErrAsyncClosed.
+func (a *Async) Run(ctx context.Context, job func(context.Context) error) error {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	if a.closed {
 		return ErrAsyncClosed
 	}
 	select {
-	case a.queue <- asyncJob{ctx: context.WithoutCancel(ctx), email: email}:
+	case a.queue <- asyncJob{ctx: context.WithoutCancel(ctx), run: job}:
+		return nil
 	default:
 		a.logger.WarnContext(ctx, "async email dropped: queue full")
+		return ErrAsyncQueueFull
 	}
-	return nil
 }
 
 // Close stops accepting email and waits until the queued emails are sent or
@@ -157,7 +179,7 @@ func (a *Async) send(job asyncJob) {
 			a.logger.ErrorContext(ctx, "async email panicked")
 		}
 	}()
-	if err := a.inner.Send(ctx, job.email); err != nil {
+	if err := job.run(ctx); err != nil {
 		a.logger.WarnContext(ctx, "async email failed", "error_class", domain.ErrorClass(err))
 	}
 }

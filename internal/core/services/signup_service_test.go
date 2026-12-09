@@ -43,6 +43,7 @@ type memAccount struct {
 	professionalName, clinic      string
 	active                        bool
 	state                         domain.SignupState
+	created                       time.Time
 }
 
 type memAccountToken struct {
@@ -109,9 +110,53 @@ func (m *memAccounts) CreateSelfRegistered(_ context.Context, name, email, passw
 	m.accounts[strings.ToLower(email)] = &memAccount{
 		id: id, name: name, email: email, passwordHash: passwordHash, kind: kind,
 		professionalName: professionalName, clinic: clinic, state: domain.SignupPendingEmail,
+		// The store stamps the creation time; the fake derives it from the link.
+		created: expiresAt.Add(-domain.VerifyEmailTTL),
 	}
 	m.tokens = append(m.tokens, memAccountToken{userID: id, hash: tokenHash, purpose: domain.TokenVerifyEmail, expires: expiresAt})
 	return id, nil
+}
+
+func (m *memAccounts) ReplacePendingSignup(_ context.Context, r ports.SignupReplacement) (ports.ReplacedSignup, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := ports.ReplacedSignup{UserID: r.UserID}
+	a := m.byID(r.UserID)
+	if a == nil || a.state != domain.SignupPendingEmail || a.active {
+		return out, nil
+	}
+	out.Replaced = true
+	if a.created.Before(r.StaleBefore) {
+		delete(m.accounts, strings.ToLower(a.email))
+		m.seq++
+		id := fmt.Sprintf("ffffffff-0000-4000-8000-%012d", m.seq)
+		m.accounts[strings.ToLower(a.email)] = &memAccount{
+			id: id, name: r.Name, email: a.email, passwordHash: r.PasswordHash, kind: r.AccountType,
+			professionalName: r.ProfessionalName, clinic: r.Clinic, state: domain.SignupPendingEmail,
+			created: r.Now,
+		}
+		for i := range m.tokens {
+			if m.tokens[i].userID == a.id {
+				m.tokens[i].revoked = true
+			}
+		}
+		m.tokens = append(m.tokens, memAccountToken{userID: id, hash: r.TokenHash, purpose: domain.TokenVerifyEmail, expires: r.ExpiresAt})
+		out.UserID, out.Recreated, out.TokenIssued = id, true, true
+		return out, nil
+	}
+	a.name, a.passwordHash, a.kind = r.Name, r.PasswordHash, r.AccountType
+	a.professionalName, a.clinic = r.ProfessionalName, r.Clinic
+	if r.IssueToken {
+		for i := range m.tokens {
+			t := &m.tokens[i]
+			if t.userID == a.id && t.purpose == domain.TokenVerifyEmail && !t.used {
+				t.revoked = true
+			}
+		}
+		m.tokens = append(m.tokens, memAccountToken{userID: a.id, hash: r.TokenHash, purpose: domain.TokenVerifyEmail, expires: r.ExpiresAt})
+		out.TokenIssued = true
+	}
+	return out, nil
 }
 
 func (m *memAccounts) IssueToken(_ context.Context, userID string, purpose domain.AccountTokenPurpose, tokenHash string, expiresAt, now time.Time) error {
@@ -447,7 +492,7 @@ func TestSignup_ActiveEmailGetsAccountExistsNotice(t *testing.T) {
 	}
 }
 
-func TestSignup_PendingEmailResendsVerificationAndRevokesPrevious(t *testing.T) {
+func TestSignup_PendingEmailIsTakenOverByTheNewSignup(t *testing.T) {
 	t.Parallel()
 	f := newSignupFixture(t, true)
 	ctx := context.Background()
@@ -457,14 +502,26 @@ func TestSignup_PendingEmailResendsVerificationAndRevokesPrevious(t *testing.T) 
 	first := verifyTokenFrom(t, f.mail.last())
 	acc, _ := f.store.get("ana@example.test")
 
-	// Within the cooldown nothing is sent.
-	if err := f.svc.Signup(ctx, ownerSignup("ana@example.test")); err != nil {
+	// Within the cooldown: the data is replaced, nothing is sent and the
+	// open link now verifies the new data.
+	vet := services.SignupInput{Name: "Dra. Vera", Email: "ana@example.test", Password: "Otra-Clave-Larga-2026",
+		AccountType: domain.AccountVet, ProfessionalName: "Dra. Vera Ruiz", Clinic: "Clínica Sur", IP: signupIP}
+	if err := f.svc.Signup(ctx, vet); err != nil {
 		t.Fatal(err)
 	}
 	if f.mail.count() != 1 {
 		t.Fatalf("sent %d emails within the cooldown, want 1", f.mail.count())
 	}
+	got, _ := f.store.get("ana@example.test")
+	if got.id != acc.id || got.name != "Dra. Vera" || got.passwordHash != "new:Otra-Clave-Larga-2026" ||
+		got.kind != domain.AccountVet || got.professionalName != "Dra. Vera Ruiz" || got.clinic != "Clínica Sur" {
+		t.Fatalf("pending account not taken over: %+v", got)
+	}
+	if open := f.store.open(acc.id, domain.TokenVerifyEmail, f.now); len(open) != 1 || open[0] != domain.AccountTokenHash(first) {
+		t.Fatalf("open tokens=%v, want the first link kept", open)
+	}
 
+	// After the cooldown: replaced again and a new link replaces the old one.
 	f.now = f.now.Add(61 * time.Second)
 	if err := f.svc.Signup(ctx, ownerSignup("ana@example.test")); err != nil {
 		t.Fatal(err)
@@ -473,18 +530,60 @@ func TestSignup_PendingEmailResendsVerificationAndRevokesPrevious(t *testing.T) 
 		t.Fatalf("sent %d emails, want 2", f.mail.count())
 	}
 	second := verifyTokenFrom(t, f.mail.last())
-	if second == first {
-		t.Fatal("same token re-sent")
-	}
 	open := f.store.open(acc.id, domain.TokenVerifyEmail, f.now)
-	if len(open) != 1 || open[0] != domain.AccountTokenHash(second) {
+	if second == first || len(open) != 1 || open[0] != domain.AccountTokenHash(second) {
 		t.Fatalf("open tokens=%v", open)
 	}
 	if err := f.svc.VerifyEmail(ctx, first); !errors.Is(err, domain.ErrAccountTokenInvalid) {
 		t.Fatalf("previous token err=%v", err)
 	}
-	if again, _ := f.store.get("ana@example.test"); again.id != acc.id || again.passwordHash != acc.passwordHash {
-		t.Fatalf("pending account changed: %+v", again)
+	if again, _ := f.store.get("ana@example.test"); again.id != acc.id || again.kind != domain.AccountOwner ||
+		again.professionalName != "" || again.passwordHash != "new:"+signupPassword {
+		t.Fatalf("pending account=%+v", again)
+	}
+}
+
+func TestSignup_StalePendingAccountIsRecreated(t *testing.T) {
+	t.Parallel()
+	f := newSignupFixture(t, true)
+	ctx := context.Background()
+	f.store.put(memAccount{id: "u-old", name: "Old", email: "ana@example.test", passwordHash: "old", kind: domain.AccountWalker,
+		state: domain.SignupPendingEmail, created: f.now.Add(-domain.PendingSignupMaxAge - time.Hour)})
+	f.store.tokens = append(f.store.tokens, memAccountToken{userID: "u-old", hash: "old-link", purpose: domain.TokenVerifyEmail, expires: f.now.Add(time.Hour)})
+	if err := f.svc.Signup(ctx, ownerSignup("ana@example.test")); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := f.store.get("ana@example.test")
+	if got.id == "u-old" || got.kind != domain.AccountOwner || got.passwordHash != "new:"+signupPassword {
+		t.Fatalf("stale account not recreated: %+v", got)
+	}
+	if f.mail.count() != 1 {
+		t.Fatalf("sent %d emails, want the new link", f.mail.count())
+	}
+	if err := f.svc.VerifyEmail(ctx, verifyTokenFrom(t, f.mail.last())); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.store.open("u-old", domain.TokenVerifyEmail, f.now)) != 0 {
+		t.Fatal("stale link still open")
+	}
+}
+
+func TestSignup_ActiveAccountIsNeverTakenOver(t *testing.T) {
+	t.Parallel()
+	f := newSignupFixture(t, true)
+	before := memAccount{id: "u-act", name: "Ana", email: "ana@example.test", passwordHash: "mine", kind: domain.AccountOwner,
+		active: true, created: f.now.Add(-30 * 24 * time.Hour)}
+	f.store.put(before)
+	in := ownerSignup("ana@example.test")
+	in.AccountType, in.ProfessionalName, in.Clinic = domain.AccountVet, "X", "Y"
+	if err := f.svc.Signup(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.store.get("ana@example.test"); got != before {
+		t.Fatalf("active account changed: %+v", got)
+	}
+	if f.mail.count() != 1 || strings.Contains(f.mail.last().Text, "/verificar/") {
+		t.Fatal("active account did not get only the account-exists notice")
 	}
 }
 
@@ -776,6 +875,10 @@ func (failingStore) CreateSelfRegistered(context.Context, string, string, string
 	return "", errors.New("store down: insert ana@example.test")
 }
 
+func (failingStore) ReplacePendingSignup(context.Context, ports.SignupReplacement) (ports.ReplacedSignup, error) {
+	return ports.ReplacedSignup{}, errors.New("store down: replace ana@example.test")
+}
+
 func (failingStore) IssueToken(context.Context, string, domain.AccountTokenPurpose, string, time.Time, time.Time) error {
 	return errors.New("store down: issue token")
 }
@@ -985,5 +1088,106 @@ func TestSignup_StateFailureAfterAConcurrentCreationAnswersNil(t *testing.T) {
 	out := logs.String()
 	if !strings.Contains(out, "state_after_conflict") || strings.Contains(out, "@") || strings.Contains(out, "db down") {
 		t.Fatalf("log=%s, want the step without the email or error text", out)
+	}
+}
+
+// heldJobs keeps the background jobs until run is called.
+type heldJobs struct {
+	mu   sync.Mutex
+	jobs []func(context.Context) error
+}
+
+func (h *heldJobs) Run(_ context.Context, job func(context.Context) error) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.jobs = append(h.jobs, job)
+	return nil
+}
+
+func (h *heldJobs) run(t *testing.T) {
+	t.Helper()
+	h.mu.Lock()
+	jobs := h.jobs
+	h.jobs = nil
+	h.mu.Unlock()
+	for _, job := range jobs {
+		if err := job(context.Background()); err != nil {
+			t.Fatalf("job: %v", err)
+		}
+	}
+}
+
+// The answer does the same work for every email (limits, hash, one state
+// lookup): creating, replacing, linking, auditing and emailing happen later.
+func TestSignup_RequestPathOnlyLooksUpTheState(t *testing.T) {
+	t.Parallel()
+	for name, seed := range map[string]func(*memAccounts){
+		"new":    func(*memAccounts) {},
+		"active": func(m *memAccounts) { m.put(memAccount{id: "u-act", email: "ana@example.test", active: true}) },
+		"pending": func(m *memAccounts) {
+			m.put(memAccount{id: "u-pen", email: "ana@example.test", state: domain.SignupPendingEmail})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newSignupFixture(t, true)
+			seed(f.store)
+			jobs := &heldJobs{}
+			f.svc.WithJobs(jobs)
+			before, _ := f.store.get("ana@example.test")
+			if err := f.svc.Signup(context.Background(), ownerSignup("ana@example.test")); err != nil {
+				t.Fatal(err)
+			}
+			after, _ := f.store.get("ana@example.test")
+			if after != before || len(f.store.tokens) != 0 || len(f.audit.entries()) != 0 || f.mail.count() != 0 {
+				t.Fatalf("request path wrote: account %+v -> %+v, tokens=%d audit=%v mails=%d",
+					before, after, len(f.store.tokens), f.audit.entries(), f.mail.count())
+			}
+			if len(jobs.jobs) != 1 {
+				t.Fatalf("jobs=%d, want 1", len(jobs.jobs))
+			}
+			jobs.run(t)
+			if f.mail.count() != 1 {
+				t.Fatalf("job sent %d emails, want 1", f.mail.count())
+			}
+		})
+	}
+}
+
+func TestResendVerification_RequestPathOnlyLooksUpTheState(t *testing.T) {
+	t.Parallel()
+	f := newSignupFixture(t, true)
+	f.store.put(memAccount{id: "u-pen", email: "ana@example.test", state: domain.SignupPendingEmail})
+	jobs := &heldJobs{}
+	f.svc.WithJobs(jobs)
+	if err := f.svc.ResendVerification(context.Background(), "ana@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.store.tokens) != 0 || f.mail.count() != 0 || len(jobs.jobs) != 1 {
+		t.Fatalf("tokens=%d mails=%d jobs=%d", len(f.store.tokens), f.mail.count(), len(jobs.jobs))
+	}
+	jobs.run(t)
+	if len(f.store.open("u-pen", domain.TokenVerifyEmail, f.now)) != 1 || f.mail.count() != 1 {
+		t.Fatal("job did not issue and send the link")
+	}
+}
+
+// closedJobs refuses every job, like a queue during shutdown.
+type closedJobs struct{}
+
+func (closedJobs) Run(context.Context, func(context.Context) error) error {
+	return errors.New("queue closed for ana@example.test")
+}
+
+func TestSignup_JobNotHandedOverIsLoggedAndAnsweredAsUsual(t *testing.T) {
+	t.Parallel()
+	f := newSignupFixture(t, true)
+	var logs bytes.Buffer
+	f.svc.WithJobs(closedJobs{}).WithLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+	if err := f.svc.Signup(context.Background(), ownerSignup("ana@example.test")); err != nil {
+		t.Fatalf("err=%v, want nil", err)
+	}
+	if out := logs.String(); !strings.Contains(out, "enqueue") || strings.Contains(out, "@") {
+		t.Fatalf("log=%s", out)
 	}
 }

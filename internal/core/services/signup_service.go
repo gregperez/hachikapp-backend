@@ -75,6 +75,14 @@ func (s *SignupService) WithLogger(logger *slog.Logger) *SignupService {
 	return s
 }
 
+// WithJobs runs the work after the account state lookup (creating or
+// updating the account, its link, the audit and the email) in jobs, so every
+// answer takes the same time; nil (the default) runs it inline.
+func (s *SignupService) WithJobs(jobs ports.BackgroundJobs) *SignupService {
+	s.setJobs(jobs)
+	return s
+}
+
 // WithClock replaces the time source (tests).
 func (s *SignupService) WithClock(now func() time.Time) *SignupService {
 	s.now = now
@@ -107,18 +115,75 @@ func (s *SignupService) Signup(ctx context.Context, in SignupInput) error {
 	if err != nil {
 		return fmt.Errorf("signup account state: %w", err)
 	}
+	s.background(ctx, "signup", state.UserID, func(ctx context.Context) error {
+		return s.signupFor(ctx, in, passwordHash, state)
+	})
+	return nil
+}
+
+// signupFor is the work of a signup once the state of the email's account
+// is known: create the account, take over a pending one, notify an active
+// one, or nothing for an inactive account that is not pending.
+func (s *SignupService) signupFor(ctx context.Context, in SignupInput, passwordHash string, state ports.AccountState) error {
 	if !state.Exists {
-		created, userID, err := s.create(ctx, in, passwordHash)
+		created, _, err := s.create(ctx, in, passwordHash)
 		if err != nil || created {
-			return s.drop(ctx, "signup", userID, err)
+			return err
 		}
-		// Created concurrently: answer for the account that won. The email
-		// is now known to have an account, so a failure is answered as usual.
+		// Created concurrently: answer for the account that won.
 		if state, err = s.store.StateOf(ctx, in.Email); err != nil {
-			return s.drop(ctx, "signup", "", stepError{"state_after_conflict", err})
+			return stepError{"state_after_conflict", err}
 		}
 	}
-	return s.drop(ctx, "signup", state.UserID, s.notifyExisting(ctx, in.Email, state))
+	switch {
+	case state.Active:
+		msg := RenderAccountExists(in.Email, "", s.baseURL+"/olvide-contrasena")
+		if err := s.mailer.Send(ctx, msg); err != nil {
+			return stepError{"send_account_exists", err}
+		}
+		return nil
+	case state.PendingEmail:
+		return s.replacePending(ctx, in, passwordHash, state.UserID)
+	default:
+		return nil
+	}
+}
+
+// replacePending makes a new signup for an email whose account is still
+// pending its verification take that account over: the latest name,
+// password and account data win (never on an account that is no longer
+// pending). A new link is issued and sent unless one went out within the
+// cooldown, in which case the open link now verifies the new data. A pending
+// account older than domain.PendingSignupMaxAge is recreated from scratch.
+// Accepted residual risk: someone who signs up with another person's email
+// after them, before they click, sets the password their link activates.
+func (s *SignupService) replacePending(ctx context.Context, in SignupInput, passwordHash, userID string) error {
+	over, err := s.cooldownOver(ctx, in.Email)
+	if err != nil {
+		return err
+	}
+	token, hash, err := s.newToken()
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	got, err := s.store.ReplacePendingSignup(ctx, ports.SignupReplacement{
+		UserID: userID, Name: in.Name, PasswordHash: passwordHash, AccountType: in.AccountType,
+		ProfessionalName: in.ProfessionalName, Clinic: in.Clinic,
+		TokenHash: hash, IssueToken: over, ExpiresAt: now.Add(domain.VerifyEmailTTL), Now: now,
+		StaleBefore: now.Add(-domain.PendingSignupMaxAge),
+	})
+	if err != nil {
+		return stepError{"replace_pending", err}
+	}
+	if !got.Replaced {
+		return nil
+	}
+	s.audit.PrivilegeChange(ctx, "signup", got.UserID, got.UserID, nil, nil)
+	if !got.TokenIssued {
+		return nil
+	}
+	return s.sendVerification(ctx, in.Email, in.Name, token)
 }
 
 func (s *SignupService) VerifyEmail(ctx context.Context, token string) error {
@@ -159,7 +224,10 @@ func (s *SignupService) ResendVerification(ctx context.Context, email string) er
 	if !state.PendingEmail {
 		return nil
 	}
-	return s.drop(ctx, "resend_verification", state.UserID, s.resendVerification(ctx, state.UserID, email))
+	s.background(ctx, "resend_verification", state.UserID, func(ctx context.Context) error {
+		return s.resendVerification(ctx, state.UserID, email)
+	})
+	return nil
 }
 
 // create stores the pending account with its verification token and emails
@@ -185,24 +253,6 @@ func (s *SignupService) create(ctx context.Context, in SignupInput, passwordHash
 		return true, id, err
 	}
 	return true, id, s.sendVerification(ctx, in.Email, in.Name, token)
-}
-
-// notifyExisting answers a signup for an email that has an account: an
-// "account exists" notice when it is active, a new verification link while
-// it is pending, nothing for any other inactive account.
-func (s *SignupService) notifyExisting(ctx context.Context, email string, state ports.AccountState) error {
-	switch {
-	case state.Active:
-		msg := RenderAccountExists(email, "", s.baseURL+"/olvide-contrasena")
-		if err := s.mailer.Send(ctx, msg); err != nil {
-			return stepError{"send_account_exists", err}
-		}
-		return nil
-	case state.PendingEmail:
-		return s.resendVerification(ctx, state.UserID, email)
-	default:
-		return nil
-	}
 }
 
 // resendVerification replaces the open verification link of a pending

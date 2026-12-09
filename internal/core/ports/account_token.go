@@ -20,6 +20,36 @@ type AccountState struct {
 	Type         domain.AccountType
 }
 
+// SignupReplacement is a new signup for an email whose account is still
+// pending its email verification: it takes the place of the earlier one.
+type SignupReplacement struct {
+	UserID, Name, PasswordHash string
+	AccountType                domain.AccountType
+	ProfessionalName, Clinic   string
+	// TokenHash is a new verify_email token stored when IssueToken is true
+	// (the open one is revoked) or the account is recreated; otherwise the
+	// open link keeps working, now for the new data.
+	TokenHash  string
+	IssueToken bool
+	ExpiresAt  time.Time
+	Now        time.Time
+	// StaleBefore: a pending account created before it is deleted and
+	// created again (new id, new link), as if the email were free.
+	StaleBefore time.Time
+}
+
+// ReplacedSignup reports what ReplacePendingSignup did.
+type ReplacedSignup struct {
+	// UserID is the account's id (a new one when Recreated).
+	UserID string
+	// Replaced is false, and nothing changed, when the account was no longer
+	// pending its email verification.
+	Replaced  bool
+	Recreated bool
+	// TokenIssued tells whether TokenHash was stored (the caller sends it).
+	TokenIssued bool
+}
+
 // AccountTokenPort persists self-registered accounts and their single-use
 // email verification and password reset tokens. Only token hashes are stored.
 type AccountTokenPort interface {
@@ -31,6 +61,14 @@ type AccountTokenPort interface {
 	// has an account.
 	CreateSelfRegistered(ctx context.Context, name, email, passwordHash string, accountType domain.AccountType,
 		professionalName, clinic, tokenHash string, expiresAt time.Time) (string, error)
+	// ReplacePendingSignup, in one transaction, gives the account r.UserID
+	// the name, password hash, account type and professional data of r
+	// (vet verification cleared) while it is still pending its email
+	// verification, and issues r.TokenHash as its verify_email link when
+	// r.IssueToken. A pending account created before r.StaleBefore is
+	// deleted and created again instead. An account no longer pending is
+	// never touched (Replaced false).
+	ReplacePendingSignup(ctx context.Context, r SignupReplacement) (ReplacedSignup, error)
 	// IssueToken revokes the open tokens of userID for purpose and stores a
 	// new one with tokenHash. domain.ErrNotFound when the user does not exist.
 	IssueToken(ctx context.Context, userID string, purpose domain.AccountTokenPurpose, tokenHash string, expiresAt, now time.Time) error

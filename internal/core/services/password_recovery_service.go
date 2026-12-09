@@ -85,6 +85,14 @@ func (s *PasswordRecoveryService) WithLogger(logger *slog.Logger) *PasswordRecov
 	return s
 }
 
+// WithJobs runs the work after the account state lookup (the link, its
+// audit and the emails) in jobs, so every Forgot answer takes the same time;
+// nil (the default) runs it inline.
+func (s *PasswordRecoveryService) WithJobs(jobs ports.BackgroundJobs) *PasswordRecoveryService {
+	s.setJobs(jobs)
+	return s
+}
+
 // WithClock replaces the time source (tests).
 func (s *PasswordRecoveryService) WithClock(now func() time.Time) *PasswordRecoveryService {
 	s.now = now
@@ -110,7 +118,10 @@ func (s *PasswordRecoveryService) Forgot(ctx context.Context, email, ip string) 
 	if !state.Exists || !state.Active {
 		return nil
 	}
-	return s.drop(ctx, "forgot_password", state.UserID, s.sendReset(ctx, state.UserID, email))
+	s.background(ctx, "forgot_password", state.UserID, func(ctx context.Context) error {
+		return s.sendReset(ctx, state.UserID, email)
+	})
+	return nil
 }
 
 // sendReset replaces the open reset link of userID and emails the new one.
@@ -172,10 +183,13 @@ func (s *PasswordRecoveryService) Reset(ctx context.Context, token, newPassword 
 		return fmt.Errorf("reset password: %w", err)
 	}
 	s.audit.PrivilegeChange(ctx, "password_reset", userID, userID, nil, nil)
-	if err := s.mailer.Send(ctx, RenderPasswordChanged(user.GetEmail(), user.GetName())); err != nil {
-		// The password did change: the notice failing does not undo that.
-		return s.drop(ctx, "password_reset", userID, stepError{"send_password_changed", err})
-	}
+	// The password did change: the notice failing does not undo that.
+	s.background(ctx, "password_reset", userID, func(ctx context.Context) error {
+		if err := s.mailer.Send(ctx, RenderPasswordChanged(user.GetEmail(), user.GetName())); err != nil {
+			return stepError{"send_password_changed", err}
+		}
+		return nil
+	})
 	return nil
 }
 

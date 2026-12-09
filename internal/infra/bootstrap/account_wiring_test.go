@@ -72,7 +72,7 @@ func TestBootstrap_PublicConfigFollowsSignupEnabled(t *testing.T) {
 func TestBootstrap_AccountMailerLifecycle(t *testing.T) {
 	t.Parallel()
 	logOnly := compose(t, testLogger(nil), func(o *bootstrap.Options) { o.SkipListen = false })
-	if names := strings.Join(logOnly.LifecycleNames(), ","); strings.Contains(names, "account-mailer") {
+	if names := strings.Join(logOnly.LifecycleNames(), ","); strings.Contains(names, "account-jobs") {
 		t.Fatalf("log mailer wrapped: %s", names)
 	}
 	smtp := compose(t, testLogger(nil), func(o *bootstrap.Options) {
@@ -85,14 +85,14 @@ func TestBootstrap_AccountMailerLifecycle(t *testing.T) {
 	mailerAt, httpAt := -1, -1
 	for i, n := range names {
 		switch n {
-		case "account-mailer":
+		case "account-jobs":
 			mailerAt = i
 		case "http":
 			httpAt = i
 		}
 	}
 	if mailerAt < 0 || httpAt < 0 || mailerAt > httpAt {
-		t.Fatalf("lifecycles=%v, want account-mailer registered before http (stopped after it)", names)
+		t.Fatalf("lifecycles=%v, want account-jobs registered before http (stopped after it)", names)
 	}
 }
 
@@ -278,6 +278,9 @@ func TestAccountFlow_MixedCaseEmailLogsInAfterVerifying(t *testing.T) {
 		password = "Huellas-Felices-2026"
 	)
 	cleanup := func() {
+		// The logins below leave refresh sessions, whose foreign key does not cascade.
+		_, _ = pool.Exec(context.Background(), `DELETE FROM public.refresh_sessions WHERE user_id IN
+  (SELECT id FROM public.users WHERE lower(email) = lower($1))`, typed)
 		_, _ = pool.Exec(context.Background(), `DELETE FROM public.users WHERE lower(email) = lower($1)`, typed)
 	}
 	cleanup()

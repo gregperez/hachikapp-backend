@@ -45,10 +45,8 @@ func (s *Store) CreateSelfRegistered(ctx context.Context, name, email, passwordH
 	professionalName, clinic, tokenHash string, expiresAt time.Time) (string, error) {
 	var id string
 	err := s.inTx(ctx, "create self-registered account", func(tx database.Transaction) error {
-		// users.email is unique but case-sensitive: the lock serializes
-		// signups of the same lower-cased email so the check below holds.
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('signup:' || lower($1), 0))`, email); err != nil {
-			return fmt.Errorf("lock signup email: %w", err)
+		if err := lockSignupEmail(ctx, tx, email); err != nil {
+			return err
 		}
 		var taken bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.users WHERE lower(email) = lower($1))`, email).Scan(&taken); err != nil {
@@ -57,23 +55,120 @@ func (s *Store) CreateSelfRegistered(ctx context.Context, name, email, passwordH
 		if taken {
 			return domain.ErrConflict
 		}
-		err := tx.QueryRow(ctx, `INSERT INTO public.users (name, email, password, is_admin, active)
-VALUES ($1, $2, $3, false, false) RETURNING id::text`, name, email, passwordHash).Scan(&id)
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == uniqueViolation {
-			return domain.ErrConflict
-		}
-		if err != nil {
-			return fmt.Errorf("insert self-registered user: %w", err)
-		}
-		// verified_at stays NULL: a self-registered vet waits for an administrator.
-		if _, err := tx.Exec(ctx, `INSERT INTO public.user_profiles (user_id, account_type, professional_name, clinic, signup_state)
-VALUES ($1::uuid, $2, $3, $4, $5)`, id, string(accountType), professionalName, clinic, string(domain.SignupPendingEmail)); err != nil {
-			return fmt.Errorf("insert self-registered profile: %w", err)
-		}
-		return insertToken(ctx, tx, id, domain.TokenVerifyEmail, tokenHash, expiresAt)
+		var err error
+		id, err = insertSelfRegistered(ctx, tx, name, email, passwordHash, accountType, professionalName, clinic, tokenHash, expiresAt)
+		return err
 	})
 	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func (s *Store) ReplacePendingSignup(ctx context.Context, r ports.SignupReplacement) (ports.ReplacedSignup, error) {
+	out := ports.ReplacedSignup{UserID: r.UserID}
+	var email string
+	if err := s.db.QueryRow(ctx, `SELECT email FROM public.users WHERE id = $1::uuid`, r.UserID).Scan(&email); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) || isInvalidID(err) {
+			return out, nil
+		}
+		return ports.ReplacedSignup{}, fmt.Errorf("find pending account: %w", err)
+	}
+	err := s.inTx(ctx, "replace pending signup", func(tx database.Transaction) error {
+		// Same order as CreateSelfRegistered (email lock, then user), so a
+		// concurrent signup of the email waits for this one.
+		if err := lockSignupEmail(ctx, tx, email); err != nil {
+			return err
+		}
+		if err := lockUser(ctx, tx, r.UserID); err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				return nil
+			}
+			return err
+		}
+		var pending, stale bool
+		err := tx.QueryRow(ctx, `SELECT coalesce(p.signup_state = $2 AND NOT coalesce(u.active, true), false),
+  coalesce(u.created_at < $3, false)
+FROM public.users u LEFT JOIN public.user_profiles p ON p.user_id = u.id WHERE u.id = $1::uuid`,
+			r.UserID, string(domain.SignupPendingEmail), r.StaleBefore).Scan(&pending, &stale)
+		if err != nil {
+			return fmt.Errorf("check pending account: %w", err)
+		}
+		if !pending {
+			return nil
+		}
+		out.Replaced = true
+		if stale {
+			// Waited too long for its verification: the email is free again.
+			if _, err := tx.Exec(ctx, `DELETE FROM public.users WHERE id = $1::uuid`, r.UserID); err != nil {
+				return fmt.Errorf("delete stale pending account: %w", err)
+			}
+			id, err := insertSelfRegistered(ctx, tx, r.Name, email, r.PasswordHash, r.AccountType,
+				r.ProfessionalName, r.Clinic, r.TokenHash, r.ExpiresAt)
+			if err != nil {
+				return err
+			}
+			out.UserID, out.Recreated, out.TokenIssued = id, true, true
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `UPDATE public.users SET name = $2, password = $3 WHERE id = $1::uuid`,
+			r.UserID, r.Name, r.PasswordHash); err != nil {
+			return fmt.Errorf("replace pending user: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE public.user_profiles
+SET account_type = $2, professional_name = $3, clinic = $4, verified_at = NULL, verified_by = NULL
+WHERE user_id = $1::uuid`, r.UserID, string(r.AccountType), r.ProfessionalName, r.Clinic); err != nil {
+			return fmt.Errorf("replace pending profile: %w", err)
+		}
+		if !r.IssueToken {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `UPDATE public.account_tokens SET revoked_at = $3
+WHERE user_id = $1::uuid AND purpose = $2 AND used_at IS NULL AND revoked_at IS NULL`,
+			r.UserID, string(domain.TokenVerifyEmail), r.Now); err != nil {
+			return fmt.Errorf("revoke verify tokens: %w", err)
+		}
+		if err := insertToken(ctx, tx, r.UserID, domain.TokenVerifyEmail, r.TokenHash, r.ExpiresAt); err != nil {
+			return err
+		}
+		out.TokenIssued = true
+		return nil
+	})
+	if err != nil {
+		return ports.ReplacedSignup{}, err
+	}
+	return out, nil
+}
+
+// lockSignupEmail serializes the signups of one lower-cased email (users.email
+// is unique but case-sensitive), so an existence check holds until commit.
+func lockSignupEmail(ctx context.Context, tx database.Transaction, email string) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('signup:' || lower($1), 0))`, email); err != nil {
+		return fmt.Errorf("lock signup email: %w", err)
+	}
+	return nil
+}
+
+// insertSelfRegistered inserts an inactive user, its pending_email profile
+// and its verify_email token, and returns the user id.
+func insertSelfRegistered(ctx context.Context, tx database.Transaction, name, email, passwordHash string,
+	accountType domain.AccountType, professionalName, clinic, tokenHash string, expiresAt time.Time) (string, error) {
+	var id string
+	err := tx.QueryRow(ctx, `INSERT INTO public.users (name, email, password, is_admin, active)
+VALUES ($1, $2, $3, false, false) RETURNING id::text`, name, email, passwordHash).Scan(&id)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == uniqueViolation {
+		return "", domain.ErrConflict
+	}
+	if err != nil {
+		return "", fmt.Errorf("insert self-registered user: %w", err)
+	}
+	// verified_at stays NULL: a self-registered vet waits for an administrator.
+	if _, err := tx.Exec(ctx, `INSERT INTO public.user_profiles (user_id, account_type, professional_name, clinic, signup_state)
+VALUES ($1::uuid, $2, $3, $4, $5)`, id, string(accountType), professionalName, clinic, string(domain.SignupPendingEmail)); err != nil {
+		return "", fmt.Errorf("insert self-registered profile: %w", err)
+	}
+	if err := insertToken(ctx, tx, id, domain.TokenVerifyEmail, tokenHash, expiresAt); err != nil {
 		return "", err
 	}
 	return id, nil

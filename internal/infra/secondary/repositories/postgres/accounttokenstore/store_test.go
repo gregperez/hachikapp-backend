@@ -859,3 +859,124 @@ func TestAccountTokenStore_ResetPasswordDoesNotWaitForAKeyShareOnTheUser(t *test
 		t.Fatalf("ClearPendingSignup while the user is key-share locked: %v", err)
 	}
 }
+
+func replacement(id string) ports.SignupReplacement {
+	return ports.SignupReplacement{
+		UserID: id, Name: "Vera", PasswordHash: "$argon2id$replaced", AccountType: domain.AccountVet,
+		ProfessionalName: "Dra. Vera", Clinic: "Clínica Sur", TokenHash: "hash-replaced", IssueToken: true,
+		ExpiresAt: now.Add(verifyTTL), Now: now, StaleBefore: time.Now().Add(-domain.PendingSignupMaxAge),
+	}
+}
+
+func nameOf(t *testing.T, pool *pgxpool.Pool, id string) string {
+	t.Helper()
+	var name string
+	if err := pool.QueryRow(context.Background(), `SELECT name FROM public.users WHERE id = $1::uuid`, id).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+func TestAccountTokenStore_ReplacePendingSignupTakesOverThePendingAccount(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	id := createOwner(t, s, pool, "acct-replace@example.test", "hash-first")
+	// An administrator verified the vet data meanwhile: the new data is not.
+	if _, err := pool.Exec(ctx, `UPDATE public.user_profiles SET verified_at = now() WHERE user_id = $1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ReplacePendingSignup(ctx, replacement(id))
+	if err != nil || got != (ports.ReplacedSignup{UserID: id, Replaced: true, TokenIssued: true}) {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	a := load(t, pool, id)
+	if a.password != "$argon2id$replaced" || a.accountType != "vet" || a.professionalName != "Dra. Vera" ||
+		a.clinic != "Clínica Sur" || a.vetVerified || a.active || a.signupState != "pending_email" || a.openVerify != 1 {
+		t.Fatalf("account=%+v", a)
+	}
+	if n := nameOf(t, pool, id); n != "Vera" {
+		t.Fatalf("name=%q", n)
+	}
+	if _, err := s.Consume(ctx, domain.TokenVerifyEmail, "hash-first", now); !errors.Is(err, domain.ErrAccountTokenInvalid) {
+		t.Fatalf("first link err=%v, want revoked", err)
+	}
+	if _, _, err := s.VerifyEmail(ctx, "hash-replaced", now); err != nil {
+		t.Fatalf("new link: %v", err)
+	}
+}
+
+func TestAccountTokenStore_ReplacePendingSignupWithoutTokenKeepsTheOpenLink(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	id := createOwner(t, s, pool, "acct-replace-keep@example.test", "hash-keep")
+	r := replacement(id)
+	r.IssueToken = false
+	got, err := s.ReplacePendingSignup(ctx, r)
+	if err != nil || !got.Replaced || got.TokenIssued {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	if a := load(t, pool, id); a.password != "$argon2id$replaced" || a.openVerify != 1 {
+		t.Fatalf("account=%+v", a)
+	}
+	if _, activated, err := s.VerifyEmail(ctx, "hash-keep", now); err != nil || !activated {
+		t.Fatalf("open link activated=%v err=%v", activated, err)
+	}
+}
+
+func TestAccountTokenStore_ReplacePendingSignupNeverTouchesOtherAccounts(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	verified := createOwner(t, s, pool, "acct-replace-verified@example.test", "hash-verified")
+	if _, _, err := s.VerifyEmail(ctx, "hash-verified", now); err != nil {
+		t.Fatal(err)
+	}
+	cleared := createOwner(t, s, pool, "acct-replace-cleared@example.test", "hash-cleared")
+	if err := s.ClearPendingSignup(ctx, cleared); err != nil {
+		t.Fatal(err)
+	}
+	admin := existingUser(t, pool, "acct-replace-admin@example.test", true)
+	inactive := existingUser(t, pool, "acct-replace-inactive@example.test", false)
+	for _, id := range []string{verified, cleared, admin, inactive, "00000000-0000-4000-8000-000000000000", "not-a-uuid"} {
+		before := account{}
+		if id != "not-a-uuid" && id != "00000000-0000-4000-8000-000000000000" {
+			before = load(t, pool, id)
+		}
+		r := replacement(id)
+		r.StaleBefore = time.Now().Add(time.Hour) // even "stale" ones
+		got, err := s.ReplacePendingSignup(ctx, r)
+		if err != nil || got.Replaced || got.TokenIssued || got.Recreated {
+			t.Fatalf("%s: got=%+v err=%v", id, got, err)
+		}
+		if before != (account{}) {
+			if after := load(t, pool, id); after != before {
+				t.Fatalf("%s changed: %+v -> %+v", id, before, after)
+			}
+		}
+	}
+}
+
+func TestAccountTokenStore_ReplacePendingSignupRecreatesAStaleAccount(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	const email = "acct-replace-stale@example.test"
+	id := createOwner(t, s, pool, email, "hash-stale")
+	r := replacement(id)
+	r.StaleBefore = time.Now().Add(time.Hour) // created before it: stale
+	r.IssueToken = false                      // a recreated account always gets a new link
+	got, err := s.ReplacePendingSignup(ctx, r)
+	if err != nil || !got.Replaced || !got.Recreated || !got.TokenIssued || got.UserID == id {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	var old int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM public.users WHERE id = $1::uuid`, id).Scan(&old); err != nil || old != 0 {
+		t.Fatalf("stale account kept: %d %v", old, err)
+	}
+	a := load(t, pool, got.UserID)
+	if a.email != email || a.password != "$argon2id$replaced" || a.accountType != "vet" || a.signupState != "pending_email" ||
+		a.active || a.openVerify != 1 {
+		t.Fatalf("recreated=%+v", a)
+	}
+	if _, err := s.Consume(ctx, domain.TokenVerifyEmail, "hash-stale", now); !errors.Is(err, domain.ErrAccountTokenInvalid) {
+		t.Fatalf("stale link err=%v", err)
+	}
+}

@@ -340,3 +340,57 @@ func (b *syncBuffer) String() string {
 	defer b.mu.Unlock()
 	return b.buf.String()
 }
+
+func TestAsyncRunsJobsInTheBackground(t *testing.T) {
+	t.Parallel()
+	inner := &innerMailer{}
+	var logs syncBuffer
+	m := mustAsync(t, inner, slog.New(slog.NewTextHandler(&logs, nil)), 4, 1, time.Second)
+	ran := make(chan any, 2)
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), ctxKey{}, "req-9"))
+	if err := m.Run(ctx, func(ctx context.Context) error {
+		ran <- ctx.Value(ctxKey{})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Run(ctx, func(context.Context) error { return errors.New("failed for user0@example.test") }); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := m.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if v := <-ran; v != "req-9" {
+		t.Fatalf("job context value=%v", v)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "async email failed") {
+		t.Fatalf("job failure not logged: %s", out)
+	}
+	checkLogClean(t, out)
+	if err := m.Run(context.Background(), func(context.Context) error { return nil }); !errors.Is(err, ErrAsyncClosed) {
+		t.Fatalf("run after close err=%v", err)
+	}
+}
+
+func TestAsyncRunReportsAFullQueue(t *testing.T) {
+	t.Parallel()
+	m, err := NewAsync(&innerMailer{}, nil, 1, 1, time.Second) // not started: nothing drains
+	if err != nil {
+		t.Fatal(err)
+	}
+	noop := func(context.Context) error { return nil }
+	if err := m.Run(context.Background(), noop); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Run(context.Background(), noop); !errors.Is(err, ErrAsyncQueueFull) {
+		t.Fatalf("err=%v, want ErrAsyncQueueFull", err)
+	}
+	if err := m.Send(context.Background(), testEmail(1)); err != nil {
+		t.Fatalf("Send on a full queue err=%v, want nil (dropped and logged)", err)
+	}
+	if err := m.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
