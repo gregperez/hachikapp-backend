@@ -946,3 +946,44 @@ func (l *recordingLimiter) Allow(_ context.Context, scope ports.LoginLimitScope,
 }
 
 func (l *recordingLimiter) Reset(context.Context, ports.LoginLimitScope, string) error { return nil }
+
+// conflictThenStateFails reports no account, refuses the creation as a
+// concurrent duplicate and then fails the second state lookup.
+type conflictThenStateFails struct {
+	*memAccounts
+	mu      sync.Mutex
+	lookups int
+}
+
+func (s *conflictThenStateFails) StateOf(ctx context.Context, email string) (ports.AccountState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lookups++
+	if s.lookups > 1 {
+		return ports.AccountState{}, errors.New("db down for ana@example.test")
+	}
+	return ports.AccountState{}, nil
+}
+
+func (s *conflictThenStateFails) CreateSelfRegistered(context.Context, string, string, string, domain.AccountType,
+	string, string, string, time.Time) (string, error) {
+	return "", domain.ErrConflict
+}
+
+// The re-read after losing a concurrent creation happens once the email is
+// known to have an account: its failure must look like any other answer.
+func TestSignup_StateFailureAfterAConcurrentCreationAnswersNil(t *testing.T) {
+	t.Parallel()
+	store := &conflictThenStateFails{memAccounts: newMemAccounts()}
+	var logs bytes.Buffer
+	svc := services.NewSignupService(store, &memMailer{}, passwordValidation{}, nil, &recordingLimiter{}, nil,
+		[]byte("test-pepper"), signupBaseURL, true, rand.Reader).
+		WithLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+	if err := svc.Signup(context.Background(), ownerSignup("ana@example.test")); err != nil {
+		t.Fatalf("err=%v, want nil", err)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "state_after_conflict") || strings.Contains(out, "@") || strings.Contains(out, "db down") {
+		t.Fatalf("log=%s, want the step without the email or error text", out)
+	}
+}

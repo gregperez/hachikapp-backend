@@ -112,9 +112,10 @@ func (s *SignupService) Signup(ctx context.Context, in SignupInput) error {
 		if err != nil || created {
 			return s.drop(ctx, "signup", userID, err)
 		}
-		// Created concurrently: answer for the account that won.
+		// Created concurrently: answer for the account that won. The email
+		// is now known to have an account, so a failure is answered as usual.
 		if state, err = s.store.StateOf(ctx, in.Email); err != nil {
-			return fmt.Errorf("signup account state: %w", err)
+			return s.drop(ctx, "signup", "", stepError{"state_after_conflict", err})
 		}
 	}
 	return s.drop(ctx, "signup", state.UserID, s.notifyExisting(ctx, in.Email, state))
