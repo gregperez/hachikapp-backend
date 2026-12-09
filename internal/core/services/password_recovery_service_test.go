@@ -1,0 +1,548 @@
+package services_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"io"
+	"log/slog"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	authBaseCore "github.com/WilsonSayago/authBase/v4/core"
+	authBaseDomain "github.com/WilsonSayago/authBase/v4/core/domain"
+	authBasePorts "github.com/WilsonSayago/authBase/v4/core/port"
+	"github.com/gregperez/hachikapp-backend/internal/core"
+	"github.com/gregperez/hachikapp-backend/internal/core/domain"
+	"github.com/gregperez/hachikapp-backend/internal/core/ports"
+	"github.com/gregperez/hachikapp-backend/internal/core/services"
+	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/ratelimit"
+)
+
+// recoveryUsers is the user store seen by password recovery, backed by the
+// same accounts as memAccounts so token and user state agree.
+type recoveryUsers struct {
+	accounts *memAccounts
+	mu       sync.Mutex
+	revoked  []string
+	lookups  int
+	failSet  error
+}
+
+var _ ports.PasswordResetUsers = (*recoveryUsers)(nil)
+
+func (u *recoveryUsers) FindFullById(_ context.Context, id string) (domain.User, error) {
+	u.accounts.mu.Lock()
+	defer u.accounts.mu.Unlock()
+	a := u.accounts.byID(id)
+	if a == nil {
+		return domain.User{}, domain.ErrNotFound
+	}
+	return domain.User{UserGeneric: authBaseDomain.NewUserGeneric(a.id, a.name, a.email, nil, false, a.active)}, nil
+}
+
+func (u *recoveryUsers) FindCredentialsByUsername(_ context.Context, username string) (authBasePorts.CredentialRecord, error) {
+	u.mu.Lock()
+	u.lookups++
+	u.mu.Unlock()
+	u.accounts.mu.Lock()
+	defer u.accounts.mu.Unlock()
+	for _, a := range u.accounts.accounts {
+		if a.email == username {
+			return authBasePorts.CredentialRecord{UserID: a.id, Username: a.email, PasswordHash: a.passwordHash, Active: a.active}, nil
+		}
+	}
+	return authBasePorts.CredentialRecord{}, authBaseCore.ErrNotFound
+}
+
+func (u *recoveryUsers) UpdatePasswordAndRevokeSessions(_ context.Context, id, passwordHash string) error {
+	if u.failSet != nil {
+		return u.failSet
+	}
+	u.accounts.mu.Lock()
+	a := u.accounts.byID(id)
+	if a == nil {
+		u.accounts.mu.Unlock()
+		return domain.ErrNotFound
+	}
+	a.passwordHash = passwordHash
+	u.accounts.mu.Unlock()
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.revoked = append(u.revoked, id)
+	return nil
+}
+
+func (u *recoveryUsers) revokedFor(id string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, r := range u.revoked {
+		if r == id {
+			return true
+		}
+	}
+	return false
+}
+
+// recoveryHasher hashes as "h:" + password and checks exactly that.
+type recoveryHasher struct{}
+
+func (recoveryHasher) HashPassword(p string) (string, error) { return "h:" + p, nil }
+
+func (recoveryHasher) CheckPassword(hash, p string) bool { return hash == "h:"+p }
+
+const (
+	recoveryEmail    = "ana@example.test"
+	recoveryUserID   = "u-0001"
+	recoveryPassword = "Paseos-Largos-Al-Sol"
+)
+
+type recoveryFixture struct {
+	svc   *services.PasswordRecoveryService
+	store *memAccounts
+	users *recoveryUsers
+	mail  *memMailer
+	audit *memAudit
+	logs  *bytes.Buffer
+	now   time.Time
+}
+
+func newRecoveryFixture(t *testing.T) *recoveryFixture {
+	t.Helper()
+	f := &recoveryFixture{store: newMemAccounts(), mail: &memMailer{}, audit: &memAudit{}, logs: &bytes.Buffer{},
+		now: time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)}
+	f.users = &recoveryUsers{accounts: f.store}
+	limiter, err := ratelimit.NewMemory(ratelimit.Config{
+		Scopes:     ratelimit.AccountScopes(),
+		MaxEntries: 1000,
+		Now:        func() time.Time { return f.now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.svc = f.build(f.store, f.mail, limiter, rand.Reader)
+	return f
+}
+
+func (f *recoveryFixture) build(store ports.AccountTokenPort, mailer ports.Mailer, limiter ports.LoginLimiter, random io.Reader) *services.PasswordRecoveryService {
+	return services.NewPasswordRecoveryService(store, f.users, mailer, recoveryHasher{}, nil, limiter, f.audit,
+		[]byte("test-pepper"), signupBaseURL, random).
+		WithClock(func() time.Time { return f.now }).
+		WithLogger(slog.New(slog.NewTextHandler(f.logs, nil)))
+}
+
+// activeAccount seeds an active account of recoveryEmail with password "old".
+func (f *recoveryFixture) activeAccount() {
+	f.store.put(memAccount{id: recoveryUserID, name: "Ana Pérez", email: recoveryEmail, passwordHash: "h:old",
+		kind: domain.AccountOwner, active: true, state: domain.SignupVerified})
+}
+
+func (f *recoveryFixture) account() memAccount {
+	a, _ := f.store.get(recoveryEmail)
+	return a
+}
+
+// resetTokenFrom extracts the token of the reset link in an email.
+func resetTokenFrom(t *testing.T, e domain.Email) string {
+	t.Helper()
+	const marker = signupBaseURL + "/restablecer/"
+	i := strings.Index(e.Text, marker)
+	if i < 0 {
+		t.Fatalf("no reset link in %q", e.Text)
+	}
+	return strings.Fields(e.Text[i+len(marker):])[0]
+}
+
+func (f *recoveryFixture) forgot(t *testing.T) string {
+	t.Helper()
+	before := f.mail.count()
+	if err := f.svc.Forgot(context.Background(), recoveryEmail, signupIP); err != nil {
+		t.Fatal(err)
+	}
+	if f.mail.count() != before+1 {
+		t.Fatalf("sent %d emails, want %d", f.mail.count(), before+1)
+	}
+	return resetTokenFrom(t, f.mail.last())
+}
+
+func TestRecovery_ForgotEmailsTheActiveAccountOnce(t *testing.T) {
+	t.Parallel()
+	f := newRecoveryFixture(t)
+	f.activeAccount()
+	if err := f.svc.Forgot(context.Background(), "  Ana@Example.TEST ", signupIP); err != nil {
+		t.Fatal(err)
+	}
+	if f.mail.count() != 1 {
+		t.Fatalf("sent %d emails, want 1", f.mail.count())
+	}
+	msg := f.mail.last()
+	if msg.To != recoveryEmail || !strings.Contains(msg.Subject, "Restablece") {
+		t.Fatalf("email to=%q subject=%q", msg.To, msg.Subject)
+	}
+	token := resetTokenFrom(t, msg)
+	if open := f.store.open(recoveryUserID, domain.TokenResetPassword, f.now); len(open) != 1 || open[0] != domain.AccountTokenHash(token) {
+		t.Fatalf("open reset tokens=%v, want the emailed one", open)
+	}
+	if got := f.audit.entries(); len(got) != 1 || got[0] != "password_reset_requested:"+recoveryUserID+":"+recoveryUserID {
+		t.Fatalf("audit=%v", got)
+	}
+	if !domain.KnownAuditAction("password_reset_requested") ||
+		domain.CategoryForAuditAction("password_reset_requested") != domain.AuditCategorySecurity {
+		t.Fatal("password_reset_requested is not a security audit action")
+	}
+}
+
+func TestRecovery_ForgotSendsNothingToOtherAccounts(t *testing.T) {
+	t.Parallel()
+	cases := map[string]func(*memAccounts){
+		"unknown": func(*memAccounts) {},
+		"pending": func(m *memAccounts) {
+			m.put(memAccount{id: "u-pen", email: recoveryEmail, passwordHash: "h:old", kind: domain.AccountOwner,
+				state: domain.SignupPendingEmail})
+		},
+		"deactivated": func(m *memAccounts) {
+			m.put(memAccount{id: "u-off", email: recoveryEmail, passwordHash: "h:old", kind: domain.AccountOwner})
+		},
+		"invited": func(m *memAccounts) {
+			m.put(memAccount{id: "u-inv", email: recoveryEmail, passwordHash: "!invited", kind: domain.AccountWalker})
+		},
+	}
+	for name, seed := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newRecoveryFixture(t)
+			seed(f.store)
+			if err := f.svc.Forgot(context.Background(), recoveryEmail, signupIP); err != nil {
+				t.Fatalf("err=%v, want nil", err)
+			}
+			if f.mail.count() != 0 {
+				t.Fatalf("sent %d emails, want none", f.mail.count())
+			}
+			f.store.mu.Lock()
+			tokens := len(f.store.tokens)
+			f.store.mu.Unlock()
+			if tokens != 0 || len(f.audit.entries()) != 0 {
+				t.Fatalf("tokens=%d audit=%v, want nothing", tokens, f.audit.entries())
+			}
+		})
+	}
+}
+
+func TestRecovery_ResetChangesPasswordRevokesSessionsAndNotifies(t *testing.T) {
+	t.Parallel()
+	f := newRecoveryFixture(t)
+	f.activeAccount()
+	token := f.forgot(t)
+	if err := f.svc.Reset(context.Background(), token, recoveryPassword); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.account().passwordHash; got != "h:"+recoveryPassword {
+		t.Fatalf("password hash=%q", got)
+	}
+	if !f.users.revokedFor(recoveryUserID) {
+		t.Fatal("refresh sessions not revoked")
+	}
+	notice := f.mail.last()
+	if f.mail.count() != 2 || notice.To != recoveryEmail || !strings.Contains(notice.Subject, "contraseña") ||
+		!strings.Contains(notice.Subject, "cambió") {
+		t.Fatalf("emails=%d last to=%q subject=%q", f.mail.count(), notice.To, notice.Subject)
+	}
+	if strings.Contains(notice.Text, token) {
+		t.Fatal("password changed notice carries the token")
+	}
+	got := f.audit.entries()
+	if len(got) != 2 || got[1] != "password_reset:"+recoveryUserID+":"+recoveryUserID {
+		t.Fatalf("audit=%v", got)
+	}
+	if domain.CategoryForAuditAction("password_reset") != domain.AuditCategorySecurity {
+		t.Fatal("password_reset is not a security audit action")
+	}
+	// Single use.
+	if err := f.svc.Reset(context.Background(), token, "Otra-Clave-Mas-Larga-1"); !errors.Is(err, domain.ErrAccountTokenInvalid) {
+		t.Fatalf("reused token err=%v", err)
+	}
+	if got := f.account().passwordHash; got != "h:"+recoveryPassword {
+		t.Fatalf("reused token changed the password to %q", got)
+	}
+}
+
+func TestRecovery_ResetRejectsUnusableTokens(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("expired", func(t *testing.T) {
+		t.Parallel()
+		f := newRecoveryFixture(t)
+		f.activeAccount()
+		token := f.forgot(t)
+		f.now = f.now.Add(time.Hour)
+		if err := f.svc.Reset(ctx, token, recoveryPassword); !errors.Is(err, domain.ErrAccountTokenInvalid) {
+			t.Fatalf("err=%v", err)
+		}
+		if f.account().passwordHash != "h:old" {
+			t.Fatal("password changed")
+		}
+	})
+	t.Run("verify purpose", func(t *testing.T) {
+		t.Parallel()
+		f := newRecoveryFixture(t)
+		f.activeAccount()
+		token, err := domain.NewAccountToken(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.store.IssueToken(ctx, recoveryUserID, domain.TokenVerifyEmail, domain.AccountTokenHash(token),
+			f.now.Add(domain.VerifyEmailTTL), f.now); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.svc.Reset(ctx, token, recoveryPassword); !errors.Is(err, domain.ErrAccountTokenInvalid) {
+			t.Fatalf("err=%v", err)
+		}
+		if f.account().passwordHash != "h:old" || len(f.store.open(recoveryUserID, domain.TokenVerifyEmail, f.now)) != 1 {
+			t.Fatal("a verify token changed the password or was used")
+		}
+	})
+	for name, token := range map[string]string{"malformed": "not a token", "unknown": strings.Repeat("A", 43)} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newRecoveryFixture(t)
+			f.activeAccount()
+			if err := f.svc.Reset(ctx, token, recoveryPassword); !errors.Is(err, domain.ErrAccountTokenInvalid) {
+				t.Fatalf("err=%v", err)
+			}
+		})
+	}
+}
+
+func TestRecovery_ResetWeakPasswordKeepsTheToken(t *testing.T) {
+	t.Parallel()
+	f := newRecoveryFixture(t)
+	f.activeAccount()
+	ctx := context.Background()
+	token := f.forgot(t)
+	for _, weak := range []string{"corta", "ana@example.test-es-mi-clave"} {
+		if err := f.svc.Reset(ctx, token, weak); !errors.Is(err, domain.ErrWeakPassword) {
+			t.Fatalf("Reset(%q) err=%v, want ErrWeakPassword", weak, err)
+		}
+	}
+	if len(f.store.open(recoveryUserID, domain.TokenResetPassword, f.now)) != 1 {
+		t.Fatal("a weak password used the token")
+	}
+	if f.account().passwordHash != "h:old" || f.users.revokedFor(recoveryUserID) {
+		t.Fatal("a weak password changed the account")
+	}
+	if err := f.svc.Reset(ctx, token, recoveryPassword); err != nil {
+		t.Fatalf("token unusable after a weak attempt: %v", err)
+	}
+}
+
+func TestRecovery_ResetFailsForAnAccountDeactivatedAfterTheRequest(t *testing.T) {
+	t.Parallel()
+	f := newRecoveryFixture(t)
+	f.activeAccount()
+	token := f.forgot(t)
+	f.store.mu.Lock()
+	f.store.byID(recoveryUserID).active = false
+	f.store.mu.Unlock()
+	if err := f.svc.Reset(context.Background(), token, recoveryPassword); !errors.Is(err, domain.ErrAccountTokenInvalid) {
+		t.Fatalf("err=%v, want ErrAccountTokenInvalid", err)
+	}
+	if f.account().passwordHash != "h:old" || f.users.revokedFor(recoveryUserID) || f.mail.count() != 1 {
+		t.Fatal("a deactivated account was reset")
+	}
+}
+
+func TestRecovery_SecondForgotRevokesTheFirstLink(t *testing.T) {
+	t.Parallel()
+	f := newRecoveryFixture(t)
+	f.activeAccount()
+	ctx := context.Background()
+	first := f.forgot(t)
+	second := f.forgot(t)
+	if err := f.svc.Reset(ctx, first, recoveryPassword); !errors.Is(err, domain.ErrAccountTokenInvalid) {
+		t.Fatalf("first link err=%v", err)
+	}
+	if err := f.svc.Reset(ctx, second, recoveryPassword); err != nil {
+		t.Fatalf("second link err=%v", err)
+	}
+}
+
+func TestRecovery_ForgotPerEmailLimitIsSilent(t *testing.T) {
+	t.Parallel()
+	f := newRecoveryFixture(t)
+	f.activeAccount()
+	ctx := context.Background()
+	ips := []string{"203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4"}
+	for _, ip := range ips {
+		if err := f.svc.Forgot(ctx, recoveryEmail, ip); err != nil {
+			t.Fatalf("ip %s err=%v, want nil", ip, err)
+		}
+	}
+	if f.mail.count() != 3 {
+		t.Fatalf("sent %d emails, want 3 (per-email limit)", f.mail.count())
+	}
+}
+
+func TestRecovery_ForgotPerIPLimitIs429(t *testing.T) {
+	t.Parallel()
+	f := newRecoveryFixture(t)
+	ctx := context.Background()
+	for i := 0; i < 5; i++ {
+		if err := f.svc.Forgot(ctx, strings.Repeat("x", i+1)+"@example.test", signupIP); err != nil {
+			t.Fatalf("attempt %d err=%v", i+1, err)
+		}
+	}
+	err := f.svc.Forgot(ctx, "otro@example.test", signupIP)
+	var limited *core.RateLimitedError
+	if !errors.Is(err, core.ErrTooManyRequests) || !errors.As(err, &limited) || limited.RetryAfter <= 0 {
+		t.Fatalf("err=%v, want a RateLimitedError", err)
+	}
+}
+
+func TestRecovery_ForgotWithoutClientIPIsAnError(t *testing.T) {
+	t.Parallel()
+	f := newRecoveryFixture(t)
+	f.activeAccount()
+	err := f.svc.Forgot(context.Background(), recoveryEmail, " ")
+	if err == nil || errors.Is(err, core.ErrTooManyRequests) || f.mail.count() != 0 {
+		t.Fatalf("err=%v sent=%d, want a missing client IP error and nothing sent", err, f.mail.count())
+	}
+}
+
+func TestRecovery_ForgotFailuresAfterTheStateAnswerNilAndLogNoSecrets(t *testing.T) {
+	t.Parallel()
+	for _, failure := range []signupFailure{failMailer, failStore, failRandom} {
+		t.Run(string(failure), func(t *testing.T) {
+			t.Parallel()
+			f := newRecoveryFixture(t)
+			f.activeAccount()
+			limiter, err := ratelimit.NewMemory(ratelimit.Config{Scopes: ratelimit.AccountScopes(), MaxEntries: 100,
+				Now: func() time.Time { return f.now }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var store ports.AccountTokenPort = f.store
+			var mailer ports.Mailer = f.mail
+			var random io.Reader = rand.Reader
+			echo := &echoingMailer{}
+			switch failure {
+			case failMailer:
+				mailer = echo
+			case failStore:
+				store = failingStore{f.store}
+			case failRandom:
+				random = failingReader{}
+			}
+			svc := f.build(store, mailer, limiter, random)
+			if err := svc.Forgot(context.Background(), recoveryEmail, signupIP); err != nil {
+				t.Fatalf("err=%v, want nil", err)
+			}
+			out := f.logs.String()
+			if !strings.Contains(out, "forgot_password") {
+				t.Fatalf("failure not logged: %q", out)
+			}
+			if strings.Contains(strings.ToLower(out), "ana") || strings.Contains(out, "@") ||
+				strings.Contains(out, "550") || strings.Contains(out, "mailbox") {
+				t.Fatalf("log leaks the email or the error text: %s", out)
+			}
+			echo.mu.Lock()
+			defer echo.mu.Unlock()
+			for _, e := range echo.attempts {
+				if i := strings.Index(e.Text, "/restablecer/"); i >= 0 {
+					if token := strings.Fields(e.Text[i+len("/restablecer/"):])[0]; strings.Contains(out, token) {
+						t.Fatalf("log leaks the token: %s", out)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestRecovery_ForgotErrorsBeforeTheStateAreReturned(t *testing.T) {
+	t.Parallel()
+	f := newRecoveryFixture(t)
+	stateErr := errors.New("db down")
+	svc := f.build(stateFailingStore{f.store, stateErr}, f.mail, &recordingLimiter{}, rand.Reader)
+	if err := svc.Forgot(context.Background(), recoveryEmail, signupIP); !errors.Is(err, stateErr) {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestRecovery_ResetSucceedsWhenTheNoticeCannotBeSent(t *testing.T) {
+	t.Parallel()
+	f := newRecoveryFixture(t)
+	f.activeAccount()
+	token := f.forgot(t)
+	f.mail.err = errors.New("550 mailbox unavailable <ana@example.test>")
+	if err := f.svc.Reset(context.Background(), token, recoveryPassword); err != nil {
+		t.Fatalf("err=%v, want nil", err)
+	}
+	if f.account().passwordHash != "h:"+recoveryPassword {
+		t.Fatal("password not changed")
+	}
+	if out := f.logs.String(); !strings.Contains(out, "password_reset") || strings.Contains(out, "@") {
+		t.Fatalf("log=%q, want the failure logged without the email", out)
+	}
+}
+
+func TestRecovery_ResetStoreFailureIsReturned(t *testing.T) {
+	t.Parallel()
+	f := newRecoveryFixture(t)
+	f.activeAccount()
+	token := f.forgot(t)
+	f.users.failSet = errors.New("db down")
+	if err := f.svc.Reset(context.Background(), token, recoveryPassword); err == nil {
+		t.Fatal("err=nil, want the store failure")
+	}
+	if f.mail.count() != 1 || len(f.audit.entries()) != 1 {
+		t.Fatal("a failed reset was notified or audited")
+	}
+}
+
+func TestLogin_PendingEmailWithTheRightPasswordIsNotVerified(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newRecoveryFixture(t)
+	f.store.put(memAccount{id: "u-pen", name: "Ana", email: recoveryEmail, passwordHash: "h:" + recoveryPassword,
+		kind: domain.AccountOwner, state: domain.SignupPendingEmail})
+	f.store.put(memAccount{id: "u-off", name: "Beto", email: "beto@example.test", passwordHash: "h:" + recoveryPassword,
+		kind: domain.AccountOwner})
+	f.store.put(memAccount{id: "u-act", name: "Caro", email: "caro@example.test", passwordHash: "h:" + recoveryPassword,
+		kind: domain.AccountOwner, active: true})
+
+	got, err := f.svc.EmailNotVerified(ctx, recoveryEmail, recoveryPassword)
+	if err != nil || !got {
+		t.Fatalf("pending + right password = %v, %v; want true", got, err)
+	}
+	got, err = f.svc.EmailNotVerified(ctx, recoveryEmail, "Otra-Clave-Equivocada")
+	if err != nil || got {
+		t.Fatalf("pending + wrong password = %v, %v; want false", got, err)
+	}
+	f.users.mu.Lock()
+	f.users.lookups = 0
+	f.users.mu.Unlock()
+	for _, email := range []string{"beto@example.test", "caro@example.test", "nadie@example.test"} {
+		got, err := f.svc.EmailNotVerified(ctx, email, recoveryPassword)
+		if err != nil || got {
+			t.Fatalf("%s = %v, %v; want false", email, got, err)
+		}
+	}
+	f.users.mu.Lock()
+	defer f.users.mu.Unlock()
+	if f.users.lookups != 0 {
+		t.Fatalf("credentials read %d times for accounts that are not pending, want 0", f.users.lookups)
+	}
+}
+
+func TestLogin_PendingEmailStateErrorIsReturned(t *testing.T) {
+	t.Parallel()
+	f := newRecoveryFixture(t)
+	stateErr := errors.New("db down")
+	svc := f.build(stateFailingStore{f.store, stateErr}, f.mail, &recordingLimiter{}, rand.Reader)
+	if _, err := svc.EmailNotVerified(context.Background(), recoveryEmail, recoveryPassword); !errors.Is(err, stateErr) {
+		t.Fatalf("err=%v", err)
+	}
+}

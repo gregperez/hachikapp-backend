@@ -84,6 +84,9 @@ var allowedAuditActions = map[string]string{
 	// Public self-registration (Registro publico); the subject is the user.
 	"signup":         AuditCategorySecurity,
 	"email_verified": AuditCategorySecurity,
+	// Password recovery; the subject is the user.
+	"password_reset_requested": AuditCategorySecurity,
+	"password_reset":           AuditCategorySecurity,
 }
 
 var allowedAuditMetadataKeys = map[string]struct{}{

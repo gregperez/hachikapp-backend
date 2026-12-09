@@ -579,3 +579,39 @@ func TestAccountTokenStore_ConcurrentIssueTokenLeavesOneOpen(t *testing.T) {
 		t.Fatalf("account=%+v", a)
 	}
 }
+
+func TestAccountTokenStore_FindValidReadsWithoutUsing(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	id := createOwner(t, s, pool, "acct-find@example.test", "hash-find-v")
+	if err := s.IssueToken(ctx, id, domain.TokenResetPassword, "hash-find-r", now.Add(time.Hour), now); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := s.FindValid(ctx, domain.TokenResetPassword, "hash-find-r", now)
+	if err != nil || tok.UserID != id || tok.Purpose != domain.TokenResetPassword {
+		t.Fatalf("FindValid=%+v err=%v", tok, err)
+	}
+	cases := []struct {
+		name    string
+		purpose domain.AccountTokenPurpose
+		hash    string
+		at      time.Time
+	}{
+		{"expired", domain.TokenResetPassword, "hash-find-r", now.Add(time.Hour)},
+		{"verify as reset", domain.TokenResetPassword, "hash-find-v", now},
+		{"reset as verify", domain.TokenVerifyEmail, "hash-find-r", now},
+		{"unknown", domain.TokenResetPassword, "hash-find-unknown", now},
+	}
+	for _, c := range cases {
+		if _, err := s.FindValid(ctx, c.purpose, c.hash, c.at); !errors.Is(err, domain.ErrAccountTokenInvalid) {
+			t.Fatalf("%s err=%v", c.name, err)
+		}
+	}
+	// Reading does not use the token: it still works once.
+	if _, err := s.Consume(ctx, domain.TokenResetPassword, "hash-find-r", now); err != nil {
+		t.Fatalf("consume after find: %v", err)
+	}
+	if _, err := s.FindValid(ctx, domain.TokenResetPassword, "hash-find-r", now); !errors.Is(err, domain.ErrAccountTokenInvalid) {
+		t.Fatalf("used token err=%v", err)
+	}
+}

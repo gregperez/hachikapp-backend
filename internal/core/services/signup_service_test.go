@@ -147,6 +147,16 @@ func (m *memAccounts) Consume(_ context.Context, purpose domain.AccountTokenPurp
 	return domain.AccountToken{UserID: m.tokens[i].userID, Purpose: purpose, ExpiresAt: m.tokens[i].expires}, nil
 }
 
+func (m *memAccounts) FindValid(_ context.Context, purpose domain.AccountTokenPurpose, hash string, now time.Time) (domain.AccountToken, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	i := m.validLocked(purpose, hash, now)
+	if i < 0 {
+		return domain.AccountToken{}, domain.ErrAccountTokenInvalid
+	}
+	return domain.AccountToken{UserID: m.tokens[i].userID, Purpose: purpose, ExpiresAt: m.tokens[i].expires}, nil
+}
+
 func (m *memAccounts) ActivateVerified(_ context.Context, userID string, _ time.Time) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

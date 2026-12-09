@@ -18,7 +18,8 @@ type InvitationPort interface {
 	// RenewPending replaces the open invitations of a walker that never
 	// accepted one (inactive, no usable password, no revoked invitation):
 	// they are invalidated and one with tokenHash is stored. It reports false,
-	// changing nothing, for an active account or one never invited. An
+	// changing nothing, for an active account, a self-registered account
+	// still pending its email verification, or one never invited. An
 	// inactive account that is not such a pending one (deactivated by an
 	// administrator) returns domain.ErrInvitedAccountDisabled.
 	RenewPending(ctx context.Context, userID, tokenHash string, expiresAt, now time.Time) (bool, error)

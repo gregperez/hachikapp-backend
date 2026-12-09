@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -27,6 +28,7 @@ type AuthController struct {
 	t                     config.ITranslate
 	limiter               ports.LoginLimiter
 	originResolver        *ClientOriginResolver
+	unverified            core.UnverifiedLoginChecker
 }
 
 func NewAuthController(
@@ -76,6 +78,14 @@ func GetAuthControllerInstance(
 	)
 }
 
+// WithUnverifiedLogin makes a failed login with the right password of an
+// account pending its email verification answer EMAIL_NOT_VERIFIED instead
+// of the generic credentials error.
+func (authC *AuthController) WithUnverifiedLogin(checker core.UnverifiedLoginChecker) *AuthController {
+	authC.unverified = checker
+	return authC
+}
+
 func (authC *AuthController) RunController() {
 	group := authC.r.Group("/v1/auth")
 	{
@@ -94,7 +104,7 @@ func (authC *AuthController) RunController() {
 // @Param loginData body auth.LoginRequestDto true "Login credentials"
 // @Success 200 {object} dto.ResponseDto{data=dto.LoginDto} "Tokens, account type and vet verification"
 // @Failure 400 {object} httpapi.Problem "Malformed JSON or empty body"
-// @Failure 401 {object} httpapi.Problem "Invalid credentials"
+// @Failure 401 {object} httpapi.Problem "Invalid credentials, or code EMAIL_NOT_VERIFIED: right password, email not verified yet"
 // @Failure 429 {object} httpapi.Problem "Authentication rate limit exceeded"
 // @Failure 422 {object} httpapi.Problem "Validation failed"
 // @Router /v1/auth/login [post]
@@ -114,7 +124,7 @@ func (authC *AuthController) Login() gin.HandlerFunc {
 		attachSessionMeta(c, authC.originResolver)
 		token, refreshToken, err := authC.authenticationService.Login(c.Request.Context(), loginData.Email, loginData.Password)
 		if err != nil {
-			httpapi.WriteProblem(c, httpapi.MapError(err, httpapi.RequestID(c)))
+			httpapi.WriteProblem(c, httpapi.MapError(authC.explainLoginFailure(c, loginData, err), httpapi.RequestID(c)))
 			return
 		}
 		if !authC.reset(c, ports.LoginLimitAccount, accountKey) {
@@ -135,6 +145,25 @@ func (authC *AuthController) Login() gin.HandlerFunc {
 				Verified:     profile.IsVerifiedVet(),
 			},
 		})
+	}
+}
+
+// explainLoginFailure turns rejected credentials into domain.ErrEmailNotVerified
+// when they are the right ones of an account pending its email verification.
+// It runs after the failure was counted against the login quota, and only
+// the account's state is looked up for any other account.
+func (authC *AuthController) explainLoginFailure(c *gin.Context, login auth.LoginRequestDto, err error) error {
+	if authC.unverified == nil || !errors.Is(err, authBaseCore.ErrInvalidCredentials) {
+		return err
+	}
+	pending, checkErr := authC.unverified.EmailNotVerified(c.Request.Context(), login.Email, login.Password)
+	switch {
+	case checkErr != nil:
+		return checkErr
+	case pending:
+		return domain.ErrEmailNotVerified
+	default:
+		return err
 	}
 }
 

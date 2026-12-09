@@ -46,6 +46,10 @@ const (
 	// VerifyResendCooldown spaces the verification emails of one email
 	// address (sent by signup or resend-verification).
 	VerifyResendCooldown LoginLimitScope = "verify_resend_cooldown"
+	// Password recovery, with the same rules as the scopes above.
+	ForgotIPLimit    LoginLimitScope = "forgot_password_ip"
+	ForgotEmailLimit LoginLimitScope = "forgot_password_email"
+	ResetIPLimit     LoginLimitScope = "reset_password_ip"
 )
 
 // LoginLimitResult reports whether a request may proceed.

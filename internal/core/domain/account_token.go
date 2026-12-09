@@ -40,6 +40,13 @@ type AccountToken struct {
 // VerifyEmailTTL is how long an email verification link can be used.
 const VerifyEmailTTL = 24 * time.Hour
 
+// ResetPasswordTTL is how long a password reset link can be used.
+const ResetPasswordTTL = time.Hour
+
+// ErrEmailNotVerified is the answer to a login with the right password for a
+// self-registered account whose email is not verified yet.
+var ErrEmailNotVerified = errors.New("email not verified")
+
 // Limits of the self-registration fields, as the API validates them.
 const (
 	MaxSignupFieldRunes = 120

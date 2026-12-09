@@ -33,6 +33,9 @@ const (
 	CodeTooManyRequests    = "TOO_MANY_REQUESTS"
 	CodeServiceUnavailable = "SERVICE_UNAVAILABLE"
 	CodeVaccineLocked      = "VACCINE_LOCKED"
+	// CodeEmailNotVerified is a login with the right password for an
+	// account whose email is not verified yet.
+	CodeEmailNotVerified = "EMAIL_NOT_VERIFIED"
 )
 
 const (
@@ -49,6 +52,7 @@ const (
 	TypeTooManyRequests    = typeBase + "too-many-requests"
 	TypeServiceUnavailable = typeBase + "service-unavailable"
 	TypeVaccineLocked      = typeBase + "vaccine-locked"
+	TypeEmailNotVerified   = typeBase + "email-not-verified"
 )
 
 const ContentTypeProblemJSON = "application/problem+json"
@@ -112,4 +116,11 @@ func ServiceUnavailable(detail, requestID string) Problem {
 func VaccineLocked(requestID string) Problem {
 	return newProblem(http.StatusConflict, CodeVaccineLocked, TypeVaccineLocked, "Vaccine locked",
 		"The dose was signed by a vet and cannot be changed or deleted", requestID, nil)
+}
+
+// EmailNotVerified is the 401 for a login with the right password on an
+// account whose email is not verified yet.
+func EmailNotVerified(requestID string) Problem {
+	return newProblem(http.StatusUnauthorized, CodeEmailNotVerified, TypeEmailNotVerified, "Email not verified",
+		"Confirm your email address before signing in", requestID, nil)
 }

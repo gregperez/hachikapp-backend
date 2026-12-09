@@ -104,6 +104,22 @@ RETURNING id::text, user_id::text, purpose, expires_at`, tokenHash, string(purpo
 	return tok, nil
 }
 
+func (s *Store) FindValid(ctx context.Context, purpose domain.AccountTokenPurpose, tokenHash string, now time.Time) (domain.AccountToken, error) {
+	var tok domain.AccountToken
+	err := s.db.QueryRow(ctx, `SELECT id::text, user_id::text, expires_at FROM public.account_tokens
+WHERE token_hash = $1 AND purpose = $2 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $3`,
+		tokenHash, string(purpose), now).Scan(&tok.ID, &tok.UserID, &tok.ExpiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.AccountToken{}, domain.ErrAccountTokenInvalid
+	}
+	if err != nil {
+		return domain.AccountToken{}, fmt.Errorf("find account token: %w", err)
+	}
+	tok.Purpose = purpose
+	tok.ExpiresAt = tok.ExpiresAt.UTC()
+	return tok, nil
+}
+
 func (s *Store) ActivateVerified(ctx context.Context, userID string, now time.Time) (bool, error) {
 	activated := false
 	err := s.inTx(ctx, "activate verified account", func(tx database.Transaction) error {

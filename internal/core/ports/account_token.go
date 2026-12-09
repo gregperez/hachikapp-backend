@@ -38,6 +38,9 @@ type AccountTokenPort interface {
 	// It returns domain.ErrAccountTokenInvalid when the token is unknown,
 	// used, revoked, expired at now or issued for another purpose.
 	Consume(ctx context.Context, purpose domain.AccountTokenPurpose, tokenHash string, now time.Time) (domain.AccountToken, error)
+	// FindValid returns the token with tokenHash, without using it, when
+	// Consume would accept it; domain.ErrAccountTokenInvalid otherwise.
+	FindValid(ctx context.Context, purpose domain.AccountTokenPurpose, tokenHash string, now time.Time) (domain.AccountToken, error)
 	// ActivateVerified activates userID and marks its email verified at now,
 	// only when its signup state is pending_email. It reports false, changing
 	// nothing, for any other account (an administrator-deactivated one stays
