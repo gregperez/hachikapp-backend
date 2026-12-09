@@ -109,6 +109,15 @@ Los componentes de vacunas (`vaccine-form`, `pet-vaccines`, `patient-vaccines` y
 
 Una sola parte, rama `feature/desparasitantes` en cada repo, revisión de código por tarea y revisión final antes del merge local a `main` (sin push). Docs: CHANGELOG, ARCHITECTURE (nota sobre `kind` y los nombres históricos de tablas), swagger regenerado.
 
-## 11. Lo que queda al implementador
+## 11. Decisiones de detalle (mías, tras la revisión del diseño)
+
+- **Cambiar de producto:** cada producto es su propia serie, igual que cada vacuna. Quien cambia de producto elimina el último registro del anterior (eso cancela sus recordatorios) o deja que venza. No se agrega "archivar serie" en esta parte; si hace falta, es una tarjeta aparte.
+- **Datos existentes:** la migración 000027 no reclasifica nada. Los registros que alguien haya guardado como vacuna siguen siendo vacunas.
+- **Frecuencia de avisos:** si el ciclo dura 4 semanas o menos (1 mes cuenta como 4 semanas), no se crea el aviso "7 días antes"; solo "el mismo día" y "7 días después". Así un producto mensual no manda tres correos por mes. Es un parámetro del cálculo de recordatorios y se prueba para semanas y meses en el borde (4 semanas y 1 mes mandan 2; 5 semanas y 2 meses mandan 3).
+- **Especie:** la lista sugerida aplica a `dog` y `cat`; `other` (y cualquier valor distinto) solo ve "Otro".
+- **Límites de N:** los de vacunas (semanas 1 a 52, meses 1 a 36).
+- **Foto:** el límite de 1 MiB es el mismo que ya tienen las fotos de vacunas; no cambia.
+
+## 12. Lo que queda al implementador
 
 Nombres exactos de rutas del veterinario y de las capacidades nuevas (siguiendo los de vacunas), forma de parametrizar el servicio y los componentes, y el detalle del `CHECK` de notificaciones.
