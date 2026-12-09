@@ -4,6 +4,32 @@
 
 ### Added
 
+- Public signup and password recovery ("Registro público"). Migration
+  `000024`. Public routes: `POST /v1/auth/signup`, `/verify-email`,
+  `/resend-verification`, `/forgot-password`, `/reset-password` and
+  `GET /v1/public/config` (`signupEnabled`). Login of an account pending its
+  email verification with the right password answers `EMAIL_NOT_VERIFIED`.
+  Login now finds an account whatever the letter case of the email.
+- New environment variables:
+  - `RESEND_API_KEY` (secret, empty by default): sends email through Resend,
+    taking precedence over SMTP.
+  - `RESEND_FROM` (default `onboarding@resend.dev`): Resend sender. The
+    default only delivers to the Resend account owner until a domain is
+    verified; production logs a warning while it is used.
+  - `SIGNUP_ENABLED` (default `false`): off, the signup, verify-email and
+    resend-verification routes answer 404; password recovery works either way.
+
+### Changed
+
+- **Production now requires a mailer**: `RESEND_API_KEY` (+ `RESEND_FROM`),
+  or `SMTP_HOST` and `SMTP_FROM`, whatever `NOTIFICATIONS_ENABLED` and
+  `SIGNUP_ENABLED` say (password recovery is always on). Without one the
+  process refuses to start.
+- The log mailer no longer logs the recipient, only the subject.
+- The production warning for an empty `AUTH_TRUSTED_PROXY_CIDRS` now also
+  says that signup, forgot-password and reset-password share one IP bucket
+  for the whole site.
+
 - Vaccine records ("Sección de vacunas"). Migration `000022`.
   - Owner routes under `/v1/pets/{id}/vaccines`: `GET` (all doses, newest
     first, with `status` and `nextDueOn`), `POST`, `PUT /{vid}` (needs
