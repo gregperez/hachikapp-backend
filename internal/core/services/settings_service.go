@@ -27,7 +27,10 @@ func NewSettingsService(store ports.SettingsPort, audit ports.SettingsAuditor, s
 	return &SettingsService{store: store, audit: audit, signupDefault: signupDefault, now: time.Now}
 }
 
-var _ core.SettingsUseCase = (*SettingsService)(nil)
+var (
+	_ core.SettingsUseCase = (*SettingsService)(nil)
+	_ ports.PasswordPolicy = (*SettingsService)(nil)
+)
 
 func (s *SettingsService) Get(ctx context.Context) (domain.AppSettings, error) {
 	if s.store == nil {
@@ -53,6 +56,21 @@ func (s *SettingsService) SignupEnabled(ctx context.Context) bool {
 	return settings.SignupOn(s.signupDefault)
 }
 
+// PasswordMinLength returns the minimum password length in force right now.
+// Any read failure falls back to domain.DefaultMinPasswordRunes.
+func (s *SettingsService) PasswordMinLength(ctx context.Context) int {
+	settings, err := s.Get(ctx)
+	if err != nil {
+		return domain.DefaultMinPasswordRunes
+	}
+	return settings.PasswordMinOn()
+}
+
+// MinLength implements ports.PasswordPolicy.
+func (s *SettingsService) MinLength(ctx context.Context) int {
+	return s.PasswordMinLength(ctx)
+}
+
 func (s *SettingsService) Update(ctx context.Context, actorID string, patch domain.AppSettingsPatch) (domain.AppSettings, error) {
 	if s.store == nil {
 		return domain.AppSettings{}, fmt.Errorf("settings store is required")
@@ -68,14 +86,19 @@ func (s *SettingsService) Update(ctx context.Context, actorID string, patch doma
 		return domain.AppSettings{}, domain.ErrStaleVersion
 	}
 	next := domain.NormalizeAppSettings(domain.AppSettings{
-		DisplayName:   patch.DisplayName,
-		LogoURL:       patch.LogoURL,
-		DefaultLocale: patch.DefaultLocale,
-		SignupEnabled: current.SignupEnabled,
-		Version:       current.Version,
-		UpdatedAt:     s.now().UTC(),
-		UpdatedBy:     domain.NormalizeAuditActor(actorID),
+		DisplayName:       patch.DisplayName,
+		LogoURL:           patch.LogoURL,
+		DefaultLocale:     patch.DefaultLocale,
+		SignupEnabled:     current.SignupEnabled,
+		PasswordMinLength: current.PasswordMinLength,
+		Version:           current.Version,
+		UpdatedAt:         s.now().UTC(),
+		UpdatedBy:         domain.NormalizeAuditActor(actorID),
 	})
+	if patch.PasswordMinLength != nil {
+		value := *patch.PasswordMinLength
+		next.PasswordMinLength = &value
+	}
 	if err := domain.ValidateAppSettings(next); err != nil {
 		return domain.AppSettings{}, err
 	}

@@ -27,3 +27,11 @@ func (NoopSettingsAuditor) SettingsChange(context.Context, string, []string) {}
 type SignupSwitch interface {
 	SignupEnabled(ctx context.Context) bool
 }
+
+// PasswordPolicy gives the minimum password length in force. It is asked on
+// every password creation or change, so an admin's change in Ajustes applies
+// without a restart. Implementations never fail: on a read error they return
+// domain.DefaultMinPasswordRunes.
+type PasswordPolicy interface {
+	MinLength(ctx context.Context) int
+}

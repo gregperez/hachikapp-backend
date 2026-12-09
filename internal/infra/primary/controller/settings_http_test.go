@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gregperez/hachikapp-backend/internal/core/authz"
 	"github.com/gregperez/hachikapp-backend/internal/core/domain"
+	"github.com/gregperez/hachikapp-backend/internal/core/services"
 	"github.com/gregperez/hachikapp-backend/internal/infra/primary/controller/dto"
 	settingsdto "github.com/gregperez/hachikapp-backend/internal/infra/primary/controller/dto/outputs/settings"
 	"github.com/gregperez/hachikapp-backend/internal/infra/primary/ginadapter"
@@ -45,6 +46,9 @@ func (s *stubSettingsUC) Update(_ context.Context, actorID string, patch domain.
 	next.DefaultLocale = patch.DefaultLocale
 	if patch.SignupEnabled != nil {
 		next.SignupEnabled = patch.SignupEnabled
+	}
+	if patch.PasswordMinLength != nil {
+		next.PasswordMinLength = patch.PasswordMinLength
 	}
 	next.Version = patch.Version + 1
 	next.UpdatedBy = actorID
@@ -295,5 +299,107 @@ func TestToSettingsResponseUsesEffectiveSignup(t *testing.T) {
 	settings.SignupEnabled = settingsBoolPtr(false)
 	if toSettingsResponse(settings, true).SignupEnabled {
 		t.Fatal("stored value must win over the default")
+	}
+}
+
+func settingsIntPtr(v int) *int { return &v }
+
+// memSettingsStore backs the real SettingsService so validation runs end to end.
+type memSettingsStore struct{ current domain.AppSettings }
+
+func (m *memSettingsStore) Get(context.Context) (domain.AppSettings, error) { return m.current, nil }
+
+func (m *memSettingsStore) Update(_ context.Context, expectedVersion int64, next domain.AppSettings) (domain.AppSettings, error) {
+	if expectedVersion != m.current.Version {
+		return domain.AppSettings{}, domain.ErrStaleVersion
+	}
+	next.Version = m.current.Version + 1
+	m.current = next
+	return next, nil
+}
+
+func TestSettingsGetReportsEffectivePasswordMin(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		stored *int
+		want   int
+	}{{nil, 8}, {settingsIntPtr(12), 12}, {settingsIntPtr(64), 64}} {
+		current := domain.DefaultAppSettings()
+		current.PasswordMinLength = tc.stored
+		ctrl := NewSettingsController(guardAuthz{user: settingsUser()}, &stubSettingsUC{current: current}, false, gin.New(), nil)
+		engine := gin.New()
+		engine.GET("/v1/settings", ctrl.Get())
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/settings", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), `"passwordMinLength":`+strconv.Itoa(tc.want)) {
+			t.Fatalf("stored=%v want %d: %s", tc.stored, tc.want, w.Body.String())
+		}
+	}
+}
+
+func TestSettingsUpdateWithoutPasswordMinKeepsStoredValue(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	current := domain.DefaultAppSettings()
+	current.PasswordMinLength = settingsIntPtr(20)
+	store := &memSettingsStore{current: current}
+	ctrl := NewSettingsController(guardAuthz{user: settingsUser()}, services.NewSettingsService(store, nil, false), false, gin.New(), nil)
+	engine := gin.New()
+	engine.PUT("/v1/settings", ctrl.Update())
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/v1/settings", strings.NewReader(`{"version":1,"displayName":"Acme","defaultLocale":"es"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if store.current.PasswordMinLength == nil || *store.current.PasswordMinLength != 20 {
+		t.Fatalf("stored value must be kept: %v", store.current.PasswordMinLength)
+	}
+	if got := decodeSettingsResponse(t, w).PasswordMinLength; got != 20 {
+		t.Fatalf("response=%d body=%s", got, w.Body.String())
+	}
+}
+
+func TestSettingsUpdatePasswordMinReachesStore(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, value := range []int{8, 12, 64} {
+		store := &memSettingsStore{current: domain.DefaultAppSettings()}
+		ctrl := NewSettingsController(guardAuthz{user: settingsUser()}, services.NewSettingsService(store, nil, false), false, gin.New(), nil)
+		engine := gin.New()
+		engine.PUT("/v1/settings", ctrl.Update())
+		body := `{"version":1,"displayName":"Base Console","defaultLocale":"es","passwordMinLength":` + strconv.Itoa(value) + `}`
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/v1/settings", strings.NewReader(body)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%d: status=%d body=%s", value, w.Code, w.Body.String())
+		}
+		if store.current.PasswordMinLength == nil || *store.current.PasswordMinLength != value {
+			t.Fatalf("%d: stored=%v", value, store.current.PasswordMinLength)
+		}
+		if got := decodeSettingsResponse(t, w).PasswordMinLength; got != value {
+			t.Fatalf("%d: response=%d", value, got)
+		}
+	}
+}
+
+func TestSettingsUpdateRejectsInvalidPasswordMin(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, raw := range []string{`7`, `65`, `0`, `-8`, `"12"`, `12.5`, `1e1`, `null`, `true`, `[12]`} {
+		current := domain.DefaultAppSettings()
+		current.PasswordMinLength = settingsIntPtr(12)
+		store := &memSettingsStore{current: current}
+		ctrl := NewSettingsController(guardAuthz{user: settingsUser()}, services.NewSettingsService(store, nil, false), false, gin.New(), nil)
+		engine := gin.New()
+		engine.PUT("/v1/settings", ctrl.Update())
+		body := `{"version":1,"displayName":"Acme","defaultLocale":"es","passwordMinLength":` + raw + `}`
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/v1/settings", strings.NewReader(body)))
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("%s: status=%d body=%s", raw, w.Code, w.Body.String())
+		}
+		if store.current.Version != 1 || *store.current.PasswordMinLength != 12 || store.current.DisplayName != "Base Console" {
+			t.Fatalf("%s: rejected payload was written: %+v", raw, store.current)
+		}
 	}
 }

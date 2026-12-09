@@ -137,3 +137,68 @@ func TestChangedSettingFieldsSignupUsesStoredValue(t *testing.T) {
 		}
 	}
 }
+
+func intPtr(v int) *int { return &v }
+
+func TestPasswordMinLengthConstants(t *testing.T) {
+	t.Parallel()
+	if domain.DefaultMinPasswordRunes != 8 || domain.MinPasswordRunesFloor != 8 || domain.MinPasswordRunesCeiling != 64 {
+		t.Fatalf("default=%d floor=%d ceiling=%d", domain.DefaultMinPasswordRunes, domain.MinPasswordRunesFloor, domain.MinPasswordRunesCeiling)
+	}
+	if !domain.IsAllowedSettingKey("passwordMinLength") {
+		t.Fatal("passwordMinLength must be writable")
+	}
+}
+
+func TestPasswordMinOnStoredValueElseDefault(t *testing.T) {
+	t.Parallel()
+	if got := (domain.AppSettings{}).PasswordMinOn(); got != 8 {
+		t.Fatalf("NULL must read as the default 8, got %d", got)
+	}
+	if got := (domain.AppSettings{PasswordMinLength: intPtr(12)}).PasswordMinOn(); got != 12 {
+		t.Fatalf("stored value must win, got %d", got)
+	}
+}
+
+func TestValidateAppSettingsPasswordMinLengthRange(t *testing.T) {
+	t.Parallel()
+	for _, v := range []int{8, 12, 64} {
+		s := domain.DefaultAppSettings()
+		s.PasswordMinLength = intPtr(v)
+		if err := domain.ValidateAppSettings(s); err != nil {
+			t.Fatalf("%d must be accepted: %v", v, err)
+		}
+	}
+	for _, v := range []int{-1, 0, 7, 65, 128} {
+		s := domain.DefaultAppSettings()
+		s.PasswordMinLength = intPtr(v)
+		err := domain.ValidateAppSettings(s)
+		if !errors.Is(err, domain.ErrInvalidSettings) || !strings.Contains(err.Error(), "passwordMinLength") {
+			t.Fatalf("%d must be rejected, err=%v", v, err)
+		}
+	}
+}
+
+func TestChangedSettingFieldsPasswordMinUsesStoredValue(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name          string
+		before, after *int
+		listed        bool
+	}{
+		{"null to null", nil, nil, false},
+		{"pin default", nil, intPtr(8), true},
+		{"raise", intPtr(8), intPtr(12), true},
+		{"same", intPtr(12), intPtr(12), false},
+	}
+	for _, tc := range cases {
+		before := domain.DefaultAppSettings()
+		before.PasswordMinLength = tc.before
+		after := before
+		after.PasswordMinLength = tc.after
+		got := domain.ChangedSettingFields(before, after)
+		if listed := len(got) == 1 && got[0] == "passwordMinLength"; listed != tc.listed || (!tc.listed && len(got) != 0) {
+			t.Fatalf("%s: fields=%v", tc.name, got)
+		}
+	}
+}

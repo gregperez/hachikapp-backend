@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/gregperez/hachikapp-backend/internal/core/domain"
+	"github.com/gregperez/hachikapp-backend/internal/core/ports"
 	"github.com/gregperez/hachikapp-backend/internal/core/services"
 )
 
@@ -263,5 +264,172 @@ func TestSettingsServiceSignupEnabledMissingRowFollowsDefault(t *testing.T) {
 	svc := services.NewSettingsService(&memSettings{err: domain.ErrNotFound}, nil, true)
 	if !svc.SignupEnabled(context.Background()) {
 		t.Fatal("missing row means defaults, which follow the env default")
+	}
+}
+
+func minPtr(v int) *int { return &v }
+
+func sameIntPtr(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func TestSettingsServicePatchWithoutPasswordMinKeepsStoredValue(t *testing.T) {
+	t.Parallel()
+	for _, stored := range []*int{nil, minPtr(8), minPtr(20)} {
+		current := domain.DefaultAppSettings()
+		current.PasswordMinLength = stored
+		store := &memSettings{current: current}
+		audit := &memSettingsAudit{}
+		svc := services.NewSettingsService(store, audit, false)
+		patch := basePatch(1)
+		patch.DisplayName = "Acme"
+		if _, err := svc.Update(context.Background(), "actor-1", patch); err != nil {
+			t.Fatal(err)
+		}
+		if !sameIntPtr(store.current.PasswordMinLength, stored) {
+			t.Fatalf("stored=%v kept=%v", stored, store.current.PasswordMinLength)
+		}
+		if len(audit.fields) != 1 || audit.fields[0] != "displayName" {
+			t.Fatalf("audit=%v", audit.fields)
+		}
+	}
+}
+
+func TestSettingsServicePinsPasswordMinAndAuditsStoredChange(t *testing.T) {
+	t.Parallel()
+	store := &memSettings{current: domain.DefaultAppSettings()}
+	audit := &memSettingsAudit{}
+	svc := services.NewSettingsService(store, audit, false)
+
+	// NULL -> 8 pins the default: stored value changed, audited.
+	patch := basePatch(1)
+	patch.PasswordMinLength = minPtr(8)
+	saved, err := svc.Update(context.Background(), "actor-1", patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Version != 2 || saved.PasswordMinLength == nil || *saved.PasswordMinLength != 8 {
+		t.Fatalf("saved=%+v", saved)
+	}
+	if len(audit.fields) != 1 || audit.fields[0] != "passwordMinLength" {
+		t.Fatalf("audit=%v", audit.fields)
+	}
+
+	// 8 -> 20 is audited.
+	audit.fields = nil
+	patch = basePatch(2)
+	patch.PasswordMinLength = minPtr(20)
+	if _, err := svc.Update(context.Background(), "actor-1", patch); err != nil {
+		t.Fatal(err)
+	}
+	if len(audit.fields) != 1 || audit.fields[0] != "passwordMinLength" || *store.current.PasswordMinLength != 20 {
+		t.Fatalf("audit=%v stored=%v", audit.fields, store.current.PasswordMinLength)
+	}
+
+	// Same value again: no write, no version, no audit.
+	audit.fields = nil
+	patch = basePatch(3)
+	patch.PasswordMinLength = minPtr(20)
+	again, err := svc.Update(context.Background(), "actor-1", patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Version != 3 || store.current.Version != 3 || audit.fields != nil {
+		t.Fatalf("same value: version=%d stored=%d audit=%v", again.Version, store.current.Version, audit.fields)
+	}
+}
+
+func TestSettingsServiceRejectsPasswordMinOutOfRange(t *testing.T) {
+	t.Parallel()
+	for _, v := range []int{0, 7, 65} {
+		current := domain.DefaultAppSettings()
+		current.PasswordMinLength = minPtr(12)
+		store := &memSettings{current: current}
+		audit := &memSettingsAudit{}
+		svc := services.NewSettingsService(store, audit, false)
+		patch := basePatch(1)
+		patch.PasswordMinLength = minPtr(v)
+		_, err := svc.Update(context.Background(), "actor-1", patch)
+		if !errors.Is(err, domain.ErrInvalidSettings) {
+			t.Fatalf("%d: err=%v", v, err)
+		}
+		if store.current.Version != 1 || *store.current.PasswordMinLength != 12 || audit.fields != nil {
+			t.Fatalf("%d: rejected value was written: %+v audit=%v", v, store.current, audit.fields)
+		}
+	}
+}
+
+func TestSettingsServiceStaleVersionDoesNotChangePasswordMin(t *testing.T) {
+	t.Parallel()
+	current := domain.DefaultAppSettings()
+	current.PasswordMinLength = minPtr(12)
+	store := &memSettings{current: current}
+	svc := services.NewSettingsService(store, nil, false)
+	patch := basePatch(7)
+	patch.PasswordMinLength = minPtr(30)
+	if _, err := svc.Update(context.Background(), "actor-1", patch); !errors.Is(err, domain.ErrStaleVersion) {
+		t.Fatalf("err=%v", err)
+	}
+	if *store.current.PasswordMinLength != 12 {
+		t.Fatalf("stale update changed the minimum: %v", *store.current.PasswordMinLength)
+	}
+}
+
+func TestSettingsServicePasswordMinLengthStoredElseDefault(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		stored *int
+		want   int
+	}{{nil, 8}, {minPtr(8), 8}, {minPtr(12), 12}, {minPtr(64), 64}} {
+		current := domain.DefaultAppSettings()
+		current.PasswordMinLength = tc.stored
+		svc := services.NewSettingsService(&memSettings{current: current}, nil, false)
+		if got := svc.PasswordMinLength(context.Background()); got != tc.want {
+			t.Fatalf("stored=%v got=%d want=%d", tc.stored, got, tc.want)
+		}
+		if got := svc.MinLength(context.Background()); got != tc.want {
+			t.Fatalf("policy stored=%v got=%d want=%d", tc.stored, got, tc.want)
+		}
+	}
+}
+
+// Raising or lowering the setting is seen by the next read on the same
+// instance: no restart, no cache.
+func TestSettingsServicePasswordMinLengthFollowsUpdatesLive(t *testing.T) {
+	t.Parallel()
+	store := &memSettings{current: domain.DefaultAppSettings()}
+	svc := services.NewSettingsService(store, nil, false)
+	var policy ports.PasswordPolicy = svc
+	if got := policy.MinLength(context.Background()); got != 8 {
+		t.Fatalf("initial=%d", got)
+	}
+	version := int64(1)
+	for _, want := range []int{20, 10} {
+		patch := basePatch(version)
+		patch.PasswordMinLength = minPtr(want)
+		saved, err := svc.Update(context.Background(), "actor-1", patch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		version = saved.Version
+		if got := policy.MinLength(context.Background()); got != want {
+			t.Fatalf("after update to %d got %d", want, got)
+		}
+	}
+}
+
+func TestSettingsServicePasswordMinLengthFallsBackToDefault(t *testing.T) {
+	t.Parallel()
+	if got := services.NewSettingsService(&memSettings{err: errors.New("db down")}, nil, false).PasswordMinLength(context.Background()); got != 8 {
+		t.Fatalf("read failure must fall back to 8, got %d", got)
+	}
+	if got := services.NewSettingsService(nil, nil, false).MinLength(context.Background()); got != 8 {
+		t.Fatalf("missing store must fall back to 8, got %d", got)
+	}
+	if got := services.NewSettingsService(&memSettings{err: domain.ErrNotFound}, nil, false).PasswordMinLength(context.Background()); got != 8 {
+		t.Fatalf("missing row means defaults, got %d", got)
 	}
 }

@@ -4024,7 +4024,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Allowlisted branding fields and the public signup switch (signupEnabled; omit it to keep the current value) with optimistic version. Unknown or protected keys return 422. Requires SETTINGS.update.",
+                "description": "Allowlisted branding fields, the public signup switch (signupEnabled) and the minimum password length (passwordMinLength, integer 8-64) with optimistic version. Omit signupEnabled or passwordMinLength to keep the current value. Unknown or protected keys, or an out-of-range or non-integer passwordMinLength, return 422. Requires SETTINGS.update.",
                 "consumes": [
                     "application/json"
                 ],
@@ -7329,6 +7329,11 @@ const docTemplate = `{
                 "logoUrl": {
                     "type": "string"
                 },
+                "passwordMinLength": {
+                    "description": "PasswordMinLength is the minimum password length in force (8 when no\nadmin has saved one).",
+                    "type": "integer",
+                    "example": 8
+                },
                 "signupEnabled": {
                     "description": "SignupEnabled is the effective public-signup switch.",
                     "type": "boolean"
@@ -7356,6 +7361,13 @@ const docTemplate = `{
                 },
                 "logoUrl": {
                     "type": "string"
+                },
+                "passwordMinLength": {
+                    "description": "PasswordMinLength is the minimum password length, an integer from 8 to\n64. Omit it to keep the current value.",
+                    "type": "integer",
+                    "maximum": 64,
+                    "minimum": 8,
+                    "example": 8
                 },
                 "signupEnabled": {
                     "description": "SignupEnabled opens or closes public signup. Omit it to keep the current value.",
