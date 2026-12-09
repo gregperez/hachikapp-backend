@@ -66,6 +66,7 @@ Fuera de alcance: acceso de pago, mostrar historial en la ficha pública, avisos
 - Validación (422 con errores por campo): `kind` en la lista; `occurredOn` obligatoria, válida y no futura; `occurredTime` `HH:MM` opcional; textos con sus largos y sin caracteres de control; peso y temperatura en rango.
 - **Línea de tiempo:** cada entrada tiene `source` (`consultation` | `vaccine` | `deworming`), `id`, fecha y hora de orden (`occurred_on`/`occurred_time`; para dosis, `applied_on` sin hora) y, según el tipo, sus datos. Orden `fecha DESC, hora DESC (sin hora al final del día), tipo, id DESC`. Las dosis `superseded` también aparecen (son historia).
 - Una entrada firmada por veterinario es de solo lectura para el dueño (409 al editar o borrar). Solo el veterinario que firmó, y mientras tenga acceso activo y verificado, la edita o elimina; la firma se conserva si pierde el acceso.
+- **Si el veterinario que firmó ya no tiene acceso activo** (revocado, rechazado o con verificación retirada), el dueño puede **eliminar** esa consulta firmada, pero no editarla. Mientras el acceso sigue activo, está bloqueada para el dueño. (Distinto de vacunas, donde el dueño no puede borrar dosis firmadas; decisión mía para que un error firmado no quede para siempre ni cuente contra el límite de 500.)
 - Una consulta de la que el dueño es autor la edita y borra solo el dueño. El veterinario nunca modifica entradas ajenas.
 
 ## 5. API
@@ -85,6 +86,8 @@ Veterinario con acceso activo: las mismas rutas bajo `/v1/shared/pets/{id}/…`,
 Errores: tipos de archivo no válidos → 422; tamaño → 413; más de 10 adjuntos → 409; más de 500 consultas → 409 "The pet already has 500 consultations".
 
 ## 6. Permisos
+
+**Acceso existente (decisión del usuario):** los veterinarios que ya tienen acceso activo a una mascota ven automáticamente su historial médico completo, incluido lo que cargó el dueño; no hay permiso aparte ni cambios en el flujo de aprobación. Para que el dueño lo sepa, el texto de "Quién tiene acceso" y el mensaje de la solicitud de acceso pasan a decir que el acceso incluye vacunas, desparasitantes e historial médico.
 
 En `internal/core/access/policy.go`: capacidades nuevas `ViewHistory`, `RegisterSignedConsultation`, `EditOwnUnsignedConsultations`, `EditSignedConsultations`, con las mismas asignaciones que sus equivalentes de vacunas (dueño ve y edita lo propio sin firma; veterinario ve, registra y edita lo propio firmado; paseador ninguna). Los DTO de vista usan lista blanca y suman la bandera `History`.
 
@@ -110,6 +113,13 @@ En `internal/core/access/policy.go`: capacidades nuevas `ViewHistory`, `Register
 
 Una sola parte, rama `feature/historial-medico` en cada repo, revisión por tarea y revisión final antes del merge local a `main` (sin push). Documentación: CHANGELOG, ARCHITECTURE y swagger. Desplegar el backend antes o junto con el frontend (migración 000028).
 
-## 10. Lo que queda al implementador
+## 10. Decisiones de detalle (mías, tras la revisión del diseño)
+
+- **Fecha de hoy con hora:** si `occurredOn` es hoy y hay `occurredTime`, no puede ser posterior a la hora actual de `America/Santiago`.
+- **Quién adjunta:** quien puede editar la consulta (el dueño en las suyas; el veterinario en las que él firmó). Con la consulta bloqueada, el dueño no agrega ni quita adjuntos; si el veterinario perdió el acceso, el dueño solo puede eliminar la consulta completa.
+- **Límite de 500:** cuenta todas las consultas de la mascota, también las firmadas; una escritura del veterinario que lo excede responde 409.
+- **Vista del veterinario:** las entradas de vacuna y desparasitante llevan los mismos campos que ya ve en esas secciones (sin campos extra); las consultas ajenas (del dueño) las ve completas con adjuntos.
+
+## 11. Lo que queda al implementador
 
 Nombres exactos de rutas y capacidades siguiendo los de vacunas, forma de la consulta SQL de la línea de tiempo y del cursor, y el detalle de los límites de cuerpo para adjuntos PDF.
