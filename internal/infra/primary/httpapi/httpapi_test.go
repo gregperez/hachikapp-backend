@@ -5,13 +5,16 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gregperez/hachikapp-backend/internal/core"
 	"github.com/gregperez/hachikapp-backend/internal/core/domain"
 	userout "github.com/gregperez/hachikapp-backend/internal/infra/primary/controller/dto/outputs/users"
 	"github.com/gregperez/hachikapp-backend/internal/infra/primary/httpapi"
@@ -112,6 +115,11 @@ func TestMapError_Table(t *testing.T) {
 		{authBaseCore.ErrInvalidCredentials, 401, httpapi.CodeUnauthorized},
 		{authBaseCore.ErrInvalidRefresh, 401, httpapi.CodeUnauthorized},
 		{httpapi.ErrInvalidJSON, 400, httpapi.CodeBadRequest},
+		{core.ErrSignupDisabled, 404, httpapi.CodeNotFound},
+		{fmt.Errorf("verify: %w", domain.ErrAccountTokenInvalid), 404, httpapi.CodeNotFound},
+		{core.ErrTooManyRequests, 429, httpapi.CodeTooManyRequests},
+		{&core.RateLimitedError{RetryAfter: time.Minute}, 429, httpapi.CodeTooManyRequests},
+		{domain.ErrInvalidProfile, 422, httpapi.CodeValidation},
 		{errors.New("sql: connection refused"), 500, httpapi.CodeInternal},
 	}
 	for _, tt := range tests {
@@ -292,5 +300,41 @@ func TestSessionCursorRoundTrip(t *testing.T) {
 	}
 	if _, _, err := httpapi.DecodeSessionCursor("%%%"); err == nil {
 		t.Fatal("expected invalid cursor error")
+	}
+}
+
+func TestMapError_SignupDisabledLooksLikeAnUnknownRoute(t *testing.T) {
+	disabled := httpapi.MapError(core.ErrSignupDisabled, "rid")
+	missing := httpapi.MapError(domain.ErrNotFound, "rid")
+	if !reflect.DeepEqual(disabled, missing) {
+		t.Fatalf("disabled=%+v, want the generic not found %+v", disabled, missing)
+	}
+}
+
+func TestWriteError_RateLimitedSetsRetryAfter(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{&core.RateLimitedError{RetryAfter: 90*time.Second + time.Millisecond}, "91"},
+		{&core.RateLimitedError{}, "1"},
+		{fmt.Errorf("wrapped: %w", &core.RateLimitedError{RetryAfter: 2 * time.Second}), "2"},
+		{core.ErrTooManyRequests, "1"},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+		httpapi.WriteError(c, tc.err)
+		if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != tc.want {
+			t.Fatalf("err=%v: code=%d Retry-After=%q, want 429 and %s", tc.err, w.Code, w.Header().Get("Retry-After"), tc.want)
+		}
+	}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	httpapi.WriteError(c, domain.ErrAccountTokenInvalid)
+	if w.Code != http.StatusNotFound || w.Header().Get("Retry-After") != "" {
+		t.Fatalf("code=%d headers=%v", w.Code, w.Header())
 	}
 }

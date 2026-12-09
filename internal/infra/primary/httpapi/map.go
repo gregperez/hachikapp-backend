@@ -2,7 +2,11 @@ package httpapi
 
 import (
 	"errors"
+	"math"
+	"strconv"
 
+	"github.com/gin-gonic/gin"
+	"github.com/gregperez/hachikapp-backend/internal/core"
 	"github.com/gregperez/hachikapp-backend/internal/core/domain"
 
 	authBaseCore "github.com/WilsonSayago/authBase/v4/core"
@@ -18,8 +22,17 @@ func MapError(err error, requestID string) Problem {
 	switch {
 	case errors.Is(err, domain.ErrForbidden):
 		return Forbidden("You do not have permission to perform this action", requestID)
-	case errors.Is(err, domain.ErrNotFound), errors.Is(err, authBaseCore.ErrNotFound):
+	case errors.Is(err, domain.ErrNotFound), errors.Is(err, authBaseCore.ErrNotFound),
+		// Turned-off public signup answers like a route that does not exist.
+		errors.Is(err, core.ErrSignupDisabled):
 		return NotFound("The requested resource was not found", requestID)
+	case errors.Is(err, domain.ErrAccountTokenInvalid):
+		// One answer for unknown, used, expired, revoked and wrong-purpose links.
+		return NotFound(AccountLinkInvalidDetail, requestID)
+	case errors.Is(err, core.ErrTooManyRequests):
+		p := TooManyRequests(requestID)
+		p.Detail = "Too many requests, try again later"
+		return p
 	case errors.Is(err, domain.ErrLastAdmin):
 		return Conflict("Cannot disable or demote the last administrator", requestID)
 	case errors.Is(err, domain.ErrWeakPassword):
@@ -85,6 +98,25 @@ func MapError(err error, requestID string) Problem {
 	}
 
 	return Internal(requestID)
+}
+
+// AccountLinkInvalidDetail is the single answer for an unusable email
+// verification or password reset link.
+const AccountLinkInvalidDetail = "The link is not valid or has expired"
+
+// WriteError writes the problem MapError gives for err. A
+// *core.RateLimitedError also gets its Retry-After header (whole seconds,
+// at least 1), like the other rate-limited routes.
+func WriteError(c *gin.Context, err error) {
+	if errors.Is(err, core.ErrTooManyRequests) {
+		seconds := 1
+		var limited *core.RateLimitedError
+		if errors.As(err, &limited) {
+			seconds = max(int(math.Ceil(limited.RetryAfter.Seconds())), 1)
+		}
+		c.Header("Retry-After", strconv.Itoa(seconds))
+	}
+	WriteProblem(c, MapError(err, RequestID(c)))
 }
 
 // AppError is an explicit application error with a stable HTTP mapping.
