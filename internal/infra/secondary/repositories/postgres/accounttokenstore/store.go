@@ -21,13 +21,22 @@ const (
 	invalidTextRepresentation = "22P02"
 )
 
-// Store persists self-registered accounts and account tokens.
-type Store struct {
-	db *database.PostgresPgx
+// SessionRevoker revokes every refresh session of a user inside a
+// transaction (refreshstore.Store).
+type SessionRevoker interface {
+	RevokeUserTx(ctx context.Context, tx database.Transaction, userID string) error
 }
 
-func New(db *database.PostgresPgx) *Store {
-	return &Store{db: db}
+// Store persists self-registered accounts and account tokens.
+type Store struct {
+	db       *database.PostgresPgx
+	sessions SessionRevoker
+}
+
+// New builds the store. sessions closes the refresh sessions of an account
+// whose password is reset; without it ResetPassword fails.
+func New(db *database.PostgresPgx, sessions SessionRevoker) *Store {
+	return &Store{db: db, sessions: sessions}
 }
 
 var _ ports.AccountTokenPort = (*Store)(nil)
@@ -118,6 +127,74 @@ WHERE token_hash = $1 AND purpose = $2 AND used_at IS NULL AND revoked_at IS NUL
 	tok.Purpose = purpose
 	tok.ExpiresAt = tok.ExpiresAt.UTC()
 	return tok, nil
+}
+
+func (s *Store) ResetPassword(ctx context.Context, tokenHash, passwordHash string, now time.Time) (string, error) {
+	if s.sessions == nil {
+		return "", errors.New("reset password: session revoker is nil")
+	}
+	var userID string
+	err := s.inTx(ctx, "reset password", func(tx database.Transaction) error {
+		// Lock the user before the token row, in the same order as
+		// IssueToken, VerifyEmail and ClearPendingSignup, and before the
+		// sessions, like a deactivation.
+		err := tx.QueryRow(ctx, `SELECT user_id::text FROM public.account_tokens WHERE token_hash = $1`, tokenHash).Scan(&userID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.ErrAccountTokenInvalid
+		}
+		if err != nil {
+			return fmt.Errorf("find account token: %w", err)
+		}
+		if err := lockUser(ctx, tx, userID); err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				return domain.ErrAccountTokenInvalid
+			}
+			return err
+		}
+		used, err := tx.Exec(ctx, `UPDATE public.account_tokens SET used_at = $3
+WHERE token_hash = $1 AND purpose = $2 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $3`,
+			tokenHash, string(domain.TokenResetPassword), now)
+		if err != nil {
+			return fmt.Errorf("consume reset token: %w", err)
+		}
+		if used.RowsAffected() != 1 {
+			return domain.ErrAccountTokenInvalid
+		}
+		// Only an active account: otherwise the whole transaction, token use
+		// included, rolls back.
+		set, err := tx.Exec(ctx, `UPDATE public.users SET password = $2 WHERE id = $1::uuid AND coalesce(active, true)`,
+			userID, passwordHash)
+		if err != nil {
+			return fmt.Errorf("set reset password: %w", err)
+		}
+		if set.RowsAffected() != 1 {
+			return domain.ErrAccountTokenInvalid
+		}
+		return s.sessions.RevokeUserTx(ctx, tx, userID)
+	})
+	if err != nil {
+		return "", err
+	}
+	return userID, nil
+}
+
+func (s *Store) PendingPasswordHash(ctx context.Context, email string) (string, bool, error) {
+	var hash string
+	var pending bool
+	// Same account choice as StateOf; the hash is returned only when pending.
+	err := s.db.QueryRow(ctx, `SELECT coalesce(p.signup_state = $2 AND NOT coalesce(u.active, true), false),
+  CASE WHEN coalesce(p.signup_state = $2 AND NOT coalesce(u.active, true), false) THEN u.password ELSE '' END
+FROM public.users u LEFT JOIN public.user_profiles p ON p.user_id = u.id
+WHERE lower(u.email) = lower($1)
+ORDER BY (u.email = $1) DESC, u.created_at NULLS LAST, u.id
+LIMIT 1`, email, string(domain.SignupPendingEmail)).Scan(&pending, &hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("pending password hash: %w", err)
+	}
+	return hash, pending, nil
 }
 
 func (s *Store) ActivateVerified(ctx context.Context, userID string, now time.Time) (bool, error) {

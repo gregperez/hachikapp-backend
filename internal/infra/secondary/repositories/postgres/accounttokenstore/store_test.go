@@ -2,15 +2,19 @@ package accounttokenstore_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
+	authDomain "github.com/WilsonSayago/authBase/v4/core/domain"
 	"github.com/gregperez/hachikapp-backend/internal/core/domain"
 	"github.com/gregperez/hachikapp-backend/internal/core/ports"
 	"github.com/gregperez/hachikapp-backend/internal/infra/config/database"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/accounttokenstore"
+	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/refreshstore"
 	"github.com/gregperez/hachikapp-backend/internal/test/testdb"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -39,7 +43,8 @@ func newStore(t *testing.T) (*accounttokenstore.Store, *pgxpool.Pool) {
 	if !exists {
 		t.Skip("public.account_tokens missing: run migrations first")
 	}
-	return accounttokenstore.New(database.NewPostgresPgxForTest(pool)), pool
+	pg := database.NewPostgresPgxForTest(pool)
+	return accounttokenstore.New(pg, refreshstore.New(pg)), pool
 }
 
 func cleanupEmail(t *testing.T, pool *pgxpool.Pool, email string) {
@@ -613,5 +618,218 @@ func TestAccountTokenStore_FindValidReadsWithoutUsing(t *testing.T) {
 	}
 	if _, err := s.FindValid(ctx, domain.TokenResetPassword, "hash-find-r", now); !errors.Is(err, domain.ErrAccountTokenInvalid) {
 		t.Fatalf("used token err=%v", err)
+	}
+}
+
+// addSessions opens n refresh sessions for userID.
+func addSessions(t *testing.T, pool *pgxpool.Pool, userID string, n int) {
+	t.Helper()
+	store := refreshstore.New(database.NewPostgresPgxForTest(pool))
+	issued := time.Now().UTC()
+	for i := 0; i < n; i++ {
+		tokenID := fmt.Sprintf("%s-token-%d", userID, i)
+		if err := store.Create(context.Background(), authDomain.RefreshSession{
+			TokenID: tokenID, FamilyID: fmt.Sprintf("%s-family-%d", userID, i), UserID: userID,
+			TokenHash: sha256.Sum256([]byte(tokenID)), IssuedAt: issued, ExpiresAt: issued.Add(time.Hour),
+		}); err != nil {
+			t.Fatalf("create refresh session: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM public.refresh_sessions WHERE user_id = $1::uuid`, userID)
+	})
+}
+
+func openSessions(t *testing.T, pool *pgxpool.Pool, userID string) int {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM public.refresh_sessions
+WHERE user_id = $1::uuid AND revoked_at IS NULL`, userID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// resetReady returns an active account with two sessions and an open reset
+// token with tokenHash.
+func resetReady(t *testing.T, s *accounttokenstore.Store, pool *pgxpool.Pool, email, tokenHash string) string {
+	t.Helper()
+	id := existingUser(t, pool, email, true)
+	addSessions(t, pool, id, 2)
+	if err := s.IssueToken(context.Background(), id, domain.TokenResetPassword, tokenHash, now.Add(time.Hour), now); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestAccountTokenStore_ResetPasswordSetsHashUsesTokenAndRevokesSessions(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	id := resetReady(t, s, pool, "acct-reset@example.test", "hash-reset")
+	got, err := s.ResetPassword(ctx, "hash-reset", "$argon2id$new", now)
+	if err != nil || got != id {
+		t.Fatalf("ResetPassword=%q err=%v, want %q", got, err, id)
+	}
+	if a := load(t, pool, id); a.password != "$argon2id$new" || a.openReset != 0 || !a.active {
+		t.Fatalf("account=%+v", a)
+	}
+	if n := openSessions(t, pool, id); n != 0 {
+		t.Fatalf("open sessions=%d, want 0", n)
+	}
+	if _, err := s.ResetPassword(ctx, "hash-reset", "$argon2id$again", now); !errors.Is(err, domain.ErrAccountTokenInvalid) {
+		t.Fatalf("reuse err=%v", err)
+	}
+}
+
+func TestAccountTokenStore_ResetPasswordRejectsInvalidTokens(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	id := resetReady(t, s, pool, "acct-reset-invalid@example.test", "hash-reset-invalid")
+	if err := s.IssueToken(ctx, id, domain.TokenVerifyEmail, "hash-reset-verify", now.Add(time.Hour), now); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, hash string
+		at         time.Time
+	}{
+		{"expired", "hash-reset-invalid", now.Add(time.Hour)},
+		{"verify purpose", "hash-reset-verify", now},
+		{"unknown", "hash-reset-unknown", now},
+	}
+	for _, c := range cases {
+		if _, err := s.ResetPassword(ctx, c.hash, "$argon2id$new", c.at); !errors.Is(err, domain.ErrAccountTokenInvalid) {
+			t.Fatalf("%s err=%v", c.name, err)
+		}
+	}
+	if a := load(t, pool, id); a.password != "$argon2id$existing" || a.openReset != 1 || a.openVerify != 1 {
+		t.Fatalf("account=%+v", a)
+	}
+	if n := openSessions(t, pool, id); n != 2 {
+		t.Fatalf("open sessions=%d", n)
+	}
+}
+
+func TestAccountTokenStore_ResetPasswordOfDeactivatedAccountChangesNothing(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	id := resetReady(t, s, pool, "acct-reset-off@example.test", "hash-reset-off")
+	if _, err := pool.Exec(ctx, `UPDATE public.users SET active = false WHERE id = $1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ResetPassword(ctx, "hash-reset-off", "$argon2id$new", now); !errors.Is(err, domain.ErrAccountTokenInvalid) {
+		t.Fatalf("err=%v, want ErrAccountTokenInvalid", err)
+	}
+	if a := load(t, pool, id); a.password != "$argon2id$existing" || a.openReset != 1 {
+		t.Fatalf("account=%+v, want password and token untouched", a)
+	}
+}
+
+var errRevoke = errors.New("forced revocation failure")
+
+type failingRevoker struct{}
+
+func (failingRevoker) RevokeUserTx(context.Context, database.Transaction, string) error {
+	return errRevoke
+}
+
+func TestAccountTokenStore_ResetPasswordRollsBackWhenRevocationFails(t *testing.T) {
+	good, pool := newStore(t)
+	ctx := context.Background()
+	id := resetReady(t, good, pool, "acct-reset-rollback@example.test", "hash-reset-rollback")
+	s := accounttokenstore.New(database.NewPostgresPgxForTest(pool), failingRevoker{})
+	if _, err := s.ResetPassword(ctx, "hash-reset-rollback", "$argon2id$new", now); !errors.Is(err, errRevoke) {
+		t.Fatalf("err=%v, want the revocation failure", err)
+	}
+	if a := load(t, pool, id); a.password != "$argon2id$existing" || a.openReset != 1 {
+		t.Fatalf("account=%+v, want the whole reset rolled back", a)
+	}
+	if n := openSessions(t, pool, id); n != 2 {
+		t.Fatalf("open sessions=%d", n)
+	}
+	if _, err := accounttokenstore.New(database.NewPostgresPgxForTest(pool), nil).
+		ResetPassword(ctx, "hash-reset-rollback", "$argon2id$new", now); err == nil {
+		t.Fatal("reset without a session revoker succeeded")
+	}
+}
+
+func TestAccountTokenStore_ResetPasswordRacingDeactivationNeverResetsAnInactiveAccount(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	for i := 0; i < 10; i++ {
+		email := fmt.Sprintf("acct-reset-race-%d@example.test", i)
+		hash := fmt.Sprintf("hash-reset-race-%d", i)
+		id := resetReady(t, s, pool, email, hash)
+		var wg sync.WaitGroup
+		var resetErr, deactErr error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, resetErr = s.ResetPassword(ctx, hash, "$argon2id$new", now)
+		}()
+		go func() {
+			defer wg.Done()
+			// Deactivation as the user repository does it: row update, then sessions.
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				deactErr = err
+				return
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, `UPDATE public.users SET active = false WHERE id = $1::uuid`, id); err != nil {
+				deactErr = err
+				return
+			}
+			if _, err := tx.Exec(ctx, `UPDATE public.refresh_sessions SET revoked_at = now() WHERE user_id = $1::uuid AND revoked_at IS NULL`, id); err != nil {
+				deactErr = err
+				return
+			}
+			deactErr = tx.Commit(ctx)
+		}()
+		wg.Wait()
+		if deactErr != nil {
+			t.Fatalf("deactivation: %v", deactErr)
+		}
+		a := load(t, pool, id)
+		switch {
+		case resetErr == nil:
+			// The reset ran first, then the deactivation.
+			if a.password != "$argon2id$new" || a.openReset != 0 {
+				t.Fatalf("run %d: reset succeeded but account=%+v", i, a)
+			}
+		case errors.Is(resetErr, domain.ErrAccountTokenInvalid):
+			if a.password != "$argon2id$existing" || a.openReset != 1 {
+				t.Fatalf("run %d: refused reset changed account=%+v", i, a)
+			}
+		default:
+			t.Fatalf("run %d: reset err=%v", i, resetErr)
+		}
+		if a.active || openSessions(t, pool, id) != 0 {
+			t.Fatalf("run %d: account=%+v sessions=%d", i, a, openSessions(t, pool, id))
+		}
+	}
+}
+
+func TestAccountTokenStore_PendingPasswordHashOnlyForPendingAccounts(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	createOwner(t, s, pool, "acct-login-pending@example.test", "hash-login")
+	existingUser(t, pool, "acct-login-active@example.test", true)
+	existingUser(t, pool, "acct-login-off@example.test", false)
+	cases := []struct {
+		email   string
+		hash    string
+		pending bool
+	}{
+		{"acct-login-pending@example.test", "$argon2id$self", true},
+		{"ACCT-Login-Pending@Example.TEST", "$argon2id$self", true},
+		{"acct-login-active@example.test", "", false},
+		{"acct-login-off@example.test", "", false},
+		{"acct-login-missing@example.test", "", false},
+	}
+	for _, c := range cases {
+		hash, pending, err := s.PendingPasswordHash(ctx, c.email)
+		if err != nil || hash != c.hash || pending != c.pending {
+			t.Fatalf("%s: PendingPasswordHash=%q,%v err=%v, want %q,%v", c.email, hash, pending, err, c.hash, c.pending)
+		}
 	}
 }

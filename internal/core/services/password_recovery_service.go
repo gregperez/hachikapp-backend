@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"time"
 
-	authBaseCore "github.com/WilsonSayago/authBase/v4/core"
 	authBasePorts "github.com/WilsonSayago/authBase/v4/core/port"
 	"github.com/gregperez/hachikapp-backend/internal/core"
 	"github.com/gregperez/hachikapp-backend/internal/core/domain"
@@ -31,7 +30,15 @@ type PasswordRecoveryService struct {
 	audit     ports.PrivilegeAuditor
 	baseURL   string
 	now       func() time.Time
+	// dummyHash is what a failed login of an account that is not pending is
+	// checked against, so every failed login costs one password check.
+	dummyHash    string
+	dummyHashErr error
 }
+
+// loginDummyPassword is hashed once, with the login hasher's parameters, for
+// the password checks of accounts that are not pending.
+const loginDummyPassword = "hachikapp-unverified-login-dummy-password"
 
 var (
 	_ core.PasswordRecoveryUseCase = (*PasswordRecoveryService)(nil)
@@ -58,11 +65,16 @@ func NewPasswordRecoveryService(
 	if audit == nil {
 		audit = ports.NoopAuditor{}
 	}
+	dummyHash, dummyErr := hasher.HashPassword(loginDummyPassword)
+	if dummyErr != nil {
+		dummyErr = fmt.Errorf("login dummy hash: %w", dummyErr)
+	}
 	return &PasswordRecoveryService{
 		accountFlow: newAccountFlow(limiter, pepper, random),
 		store:       store, users: users, mailer: mailer, hasher: hasher, passwords: passwords,
 		audit: audit, baseURL: baseURL,
-		now: func() time.Time { return time.Now().UTC() },
+		now:       func() time.Time { return time.Now().UTC() },
+		dummyHash: dummyHash, dummyHashErr: dummyErr,
 	}
 }
 
@@ -148,42 +160,40 @@ func (s *PasswordRecoveryService) Reset(ctx context.Context, token, newPassword 
 	if err != nil {
 		return fmt.Errorf("hash reset password: %w", err)
 	}
-	// Consume re-checks the token atomically: of concurrent resets one wins.
-	used, err := s.store.Consume(ctx, domain.TokenResetPassword, hash, now)
+	// One transaction re-checks the token and that the account is still
+	// active, sets the password and closes every session: of concurrent
+	// resets one wins, and a deactivation that landed since the check above
+	// refuses it with the token left unused.
+	userID, err := s.store.ResetPassword(ctx, hash, passwordHash, now)
 	if err != nil {
-		return err
-	}
-	if used.UserID != found.UserID {
-		return domain.ErrAccountTokenInvalid
-	}
-	if err := s.users.UpdatePasswordAndRevokeSessions(ctx, used.UserID, passwordHash); err != nil {
+		if errors.Is(err, domain.ErrAccountTokenInvalid) {
+			return err
+		}
 		return fmt.Errorf("reset password: %w", err)
 	}
-	s.audit.PrivilegeChange(ctx, "password_reset", used.UserID, used.UserID, nil, nil)
+	s.audit.PrivilegeChange(ctx, "password_reset", userID, userID, nil, nil)
 	if err := s.mailer.Send(ctx, RenderPasswordChanged(user.GetEmail(), user.GetName())); err != nil {
 		// The password did change: the notice failing does not undo that.
-		return s.drop(ctx, "password_reset", used.UserID, stepError{"send_password_changed", err})
+		return s.drop(ctx, "password_reset", userID, stepError{"send_password_changed", err})
 	}
 	return nil
 }
 
+// EmailNotVerified costs the same for every email: one lookup and one
+// password check, against the account's hash only when it is pending and
+// against a dummy hash otherwise, so its timing does not tell the states
+// apart.
 func (s *PasswordRecoveryService) EmailNotVerified(ctx context.Context, email, password string) (bool, error) {
-	state, err := s.store.StateOf(ctx, email)
+	if s.dummyHashErr != nil {
+		return false, s.dummyHashErr
+	}
+	hash, pending, err := s.store.PendingPasswordHash(ctx, email)
 	if err != nil {
-		return false, fmt.Errorf("login account state: %w", err)
+		return false, fmt.Errorf("login pending account: %w", err)
 	}
-	if !state.PendingEmail {
-		return false, nil
+	if !pending {
+		hash = s.dummyHash
 	}
-	cred, err := s.users.FindCredentialsByUsername(ctx, email)
-	if errors.Is(err, authBaseCore.ErrNotFound) || errors.Is(err, domain.ErrNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("login credentials: %w", err)
-	}
-	if cred.UserID != state.UserID {
-		return false, nil
-	}
-	return s.hasher.CheckPassword(cred.PasswordHash, password), nil
+	matches := s.hasher.CheckPassword(hash, password)
+	return pending && matches, nil
 }

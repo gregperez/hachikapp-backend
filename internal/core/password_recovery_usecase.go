@@ -19,9 +19,10 @@ type PasswordRecoveryUseCase interface {
 }
 
 // UnverifiedLoginChecker explains a failed login: it reports whether email
-// belongs to a self-registered account still pending its email verification
-// and password is that account's password. For any other account it does no
-// more than look up the account's state.
+// (compared case-insensitively) belongs to a self-registered account still
+// pending its email verification and password is that account's password.
+// Every call costs the same lookups and one password check, whatever the
+// account's state.
 type UnverifiedLoginChecker interface {
 	EmailNotVerified(ctx context.Context, email, password string) (bool, error)
 }

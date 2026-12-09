@@ -150,8 +150,8 @@ func (authC *AuthController) Login() gin.HandlerFunc {
 
 // explainLoginFailure turns rejected credentials into domain.ErrEmailNotVerified
 // when they are the right ones of an account pending its email verification.
-// It runs after the failure was counted against the login quota, and only
-// the account's state is looked up for any other account.
+// It runs after the failure was counted against the login quota and costs
+// the same for every account.
 func (authC *AuthController) explainLoginFailure(c *gin.Context, login auth.LoginRequestDto, err error) error {
 	if authC.unverified == nil || !errors.Is(err, authBaseCore.ErrInvalidCredentials) {
 		return err

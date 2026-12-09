@@ -61,6 +61,18 @@ type AccountTokenPort interface {
 	// purposes. It is idempotent and returns nil for a user without profile
 	// or a missing user.
 	ClearPendingSignup(ctx context.Context, userID string) error
+	// ResetPassword, in one transaction, uses the reset_password token with
+	// tokenHash, stores passwordHash on its account and revokes every refresh
+	// session of the account; it returns the account's user id. It returns
+	// domain.ErrAccountTokenInvalid, changing nothing (the token stays
+	// usable when it was), when the token is unknown, used, revoked, expired
+	// at now or of another purpose, or the account is not active.
+	ResetPassword(ctx context.Context, tokenHash, passwordHash string, now time.Time) (string, error)
+	// PendingPasswordHash looks up the account of email (case-insensitively,
+	// the account StateOf picks) and returns its password hash only when the
+	// account is pending its email verification (see AccountState); "" and
+	// false for any other account or none. One query whatever the state.
+	PendingPasswordHash(ctx context.Context, email string) (passwordHash string, pending bool, err error)
 	// SetPassword stores passwordHash for userID; domain.ErrNotFound when the
 	// user does not exist.
 	SetPassword(ctx context.Context, userID, passwordHash string) error

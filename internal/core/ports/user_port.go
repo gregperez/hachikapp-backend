@@ -34,9 +34,7 @@ type UserPort interface {
 }
 
 // PasswordResetUsers is the part of the user store that password recovery
-// and the unverified-login check use. UserPort satisfies it.
+// uses. UserPort satisfies it.
 type PasswordResetUsers interface {
-	port.CredentialReader
 	FindFullById(ctx context.Context, id string) (domain.User, error)
-	UpdatePasswordAndRevokeSessions(ctx context.Context, id, passwordHash string) error
 }

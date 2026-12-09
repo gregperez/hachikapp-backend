@@ -29,6 +29,12 @@ type memAccounts struct {
 	accounts map[string]*memAccount // by lower-cased email
 	tokens   []memAccountToken
 	seq      int
+	// Password recovery: sessions revoked by ResetPassword, an error it
+	// fails with, and how many lookups each login check made.
+	revokedSessions []string
+	resetErr        error
+	stateLookups    int
+	pendingLookups  int
 }
 
 type memAccount struct {
@@ -157,6 +163,37 @@ func (m *memAccounts) FindValid(_ context.Context, purpose domain.AccountTokenPu
 	return domain.AccountToken{UserID: m.tokens[i].userID, Purpose: purpose, ExpiresAt: m.tokens[i].expires}, nil
 }
 
+func (m *memAccounts) ResetPassword(_ context.Context, hash, passwordHash string, now time.Time) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.resetErr != nil {
+		return "", m.resetErr
+	}
+	i := m.validLocked(domain.TokenResetPassword, hash, now)
+	if i < 0 {
+		return "", domain.ErrAccountTokenInvalid
+	}
+	a := m.byID(m.tokens[i].userID)
+	if a == nil || !a.active {
+		return "", domain.ErrAccountTokenInvalid
+	}
+	m.tokens[i].used = true
+	a.passwordHash = passwordHash
+	m.revokedSessions = append(m.revokedSessions, a.id)
+	return a.id, nil
+}
+
+func (m *memAccounts) PendingPasswordHash(_ context.Context, email string) (string, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pendingLookups++
+	a, ok := m.accounts[strings.ToLower(email)]
+	if !ok || a.active || a.state != domain.SignupPendingEmail {
+		return "", false, nil
+	}
+	return a.passwordHash, true, nil
+}
+
 func (m *memAccounts) ActivateVerified(_ context.Context, userID string, _ time.Time) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -210,6 +247,7 @@ func (m *memAccounts) SetPassword(_ context.Context, userID, passwordHash string
 func (m *memAccounts) StateOf(_ context.Context, email string) (ports.AccountState, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.stateLookups++
 	a, ok := m.accounts[strings.ToLower(email)]
 	if !ok {
 		return ports.AccountState{}, nil
