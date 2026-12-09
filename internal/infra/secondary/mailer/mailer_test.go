@@ -281,7 +281,7 @@ func TestSMTPSendTimeoutError(t *testing.T) {
 	}
 }
 
-func TestLogMailerDoesNotLogBody(t *testing.T) {
+func TestLogMailerDoesNotLogBodyOrRecipient(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	err := NewLog(logger).Send(context.Background(), domain.Email{
@@ -291,11 +291,16 @@ func TestLogMailerDoesNotLogBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "email (log mailer)") || !strings.Contains(out, "owner@example.com") || !strings.Contains(out, "Asunto visible") {
+	if !strings.Contains(out, "email (log mailer)") || !strings.Contains(out, "Asunto visible") {
 		t.Fatalf("log=%q", out)
 	}
 	if strings.Contains(out, "CUERPO-SECRETO") {
 		t.Fatalf("body logged: %q", out)
+	}
+	// The recipient is never logged: the log line of an account email would
+	// otherwise tell which addresses have an account.
+	if strings.Contains(out, "owner") || strings.Contains(out, "@") {
+		t.Fatalf("recipient logged: %q", out)
 	}
 }
 

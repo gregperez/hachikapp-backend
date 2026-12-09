@@ -500,11 +500,44 @@ func TestProductionRequiresSMTPWhenEnabled(t *testing.T) {
 		t.Fatalf("valid: %v", err)
 	}
 
-	cfg = validProductionConfig()
-	cfg.Notifications.Enabled = false
+}
+
+// Password recovery is always on (and signup may be): production must have
+// a real mailer whatever NOTIFICATIONS_ENABLED and SIGNUP_ENABLED say,
+// otherwise the log mailer would answer "email sent" and send nothing.
+func TestProductionRequiresAMailerWhateverTheSwitches(t *testing.T) {
+	for _, notifications := range []bool{true, false} {
+		for _, signup := range []bool{true, false} {
+			cfg := validProductionConfig()
+			cfg.Notifications.Enabled = notifications
+			cfg.Signup.Enabled = signup
+			cfg.Notifications.SMTP = appconfig.SMTPConfig{Port: 587}
+			err := cfg.Validate()
+			if err == nil || !strings.Contains(err.Error(), "notifications.smtp.host") {
+				t.Fatalf("notifications=%v signup=%v: no mailer err=%v", notifications, signup, err)
+			}
+			cfg.Notifications.SMTP = appconfig.SMTPConfig{Host: "smtp.example.com", Port: 587}
+			if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "notifications.smtp.from") {
+				t.Fatalf("notifications=%v signup=%v: smtp without from err=%v", notifications, signup, err)
+			}
+			cfg.Notifications.SMTP = appconfig.SMTPConfig{Port: 587}
+			cfg.Notifications.Resend = appconfig.ResendConfig{APIKey: "re_test_key_not_real", From: "no-reply@example.test"}
+			if err := cfg.Validate(); err != nil {
+				t.Fatalf("notifications=%v signup=%v: resend configured: %v", notifications, signup, err)
+			}
+		}
+	}
+}
+
+func TestDevelopmentAllowsTheLogMailer(t *testing.T) {
+	cfg := appconfig.Defaults()
+	cfg.Database.Password = "secret-password-value"
+	cfg.Database.SSLMode = "disable"
+	cfg.Runtime.Environment = "development"
+	cfg.Signup.Enabled = true
 	cfg.Notifications.SMTP = appconfig.SMTPConfig{Port: 587}
 	if err := cfg.Validate(); err != nil {
-		t.Fatalf("disabled notifications need no smtp: %v", err)
+		t.Fatalf("development without a mailer: %v", err)
 	}
 }
 

@@ -574,8 +574,8 @@ const (
 
 // newAccountMailer wraps the configured mailer in an Async queue for the
 // account emails (signup, verification, recovery). The development log
-// mailer is used as is: it does no network work, and its log line (which
-// names the recipient) should not be detached from the request.
+// mailer (never used in production: config validation requires Resend or
+// SMTP there) is used as is: it does no network work to hide.
 func (a *Application) newAccountMailer() (ports.Mailer, error) {
 	if _, isLog := a.Mailer.(*mailer.Log); isLog {
 		return a.Mailer, nil

@@ -165,12 +165,16 @@ func (c Config) validateProduction() error {
 	if len(c.Public.VisitorPepper) < 32 {
 		return RedactedError("public.visitorPepper", "must be at least 32 characters in production")
 	}
-	if c.Notifications.Enabled && c.Notifications.Resend.APIKey == "" {
+	// Password recovery is always on (signup may be too), whatever
+	// NOTIFICATIONS_ENABLED and SIGNUP_ENABLED say: production needs a real
+	// mailer (Resend, whose sender NotificationsConfig.validate checks, or
+	// SMTP). The log mailer would tell users an email went out when none did.
+	if c.Notifications.Resend.APIKey == "" {
 		if strings.TrimSpace(c.Notifications.SMTP.Host) == "" {
-			return RedactedError("notifications.smtp.host", "is required in production when notifications are enabled")
+			return RedactedError("notifications.smtp.host", "is required in production unless RESEND_API_KEY is set")
 		}
 		if strings.TrimSpace(c.Notifications.SMTP.From) == "" {
-			return RedactedError("notifications.smtp.from", "is required in production when notifications are enabled")
+			return RedactedError("notifications.smtp.from", "is required in production unless RESEND_API_KEY is set")
 		}
 	}
 	return nil
