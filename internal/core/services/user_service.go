@@ -20,6 +20,7 @@ type UserService struct {
 	passwords      domain.PasswordBlocklist
 	access         ports.AccessPort
 	invitations    ports.InvitationRevoker
+	pendingSignups ports.PendingSignupClearer
 	now            func() time.Time
 }
 
@@ -65,6 +66,15 @@ func (s *UserService) WithAccess(access ports.AccessPort) *UserService {
 // walker invitations, so the invitation cannot reactivate it.
 func (s *UserService) WithInvitations(invitations ports.InvitationRevoker) *UserService {
 	s.invitations = invitations
+	return s
+}
+
+// WithPendingSignups makes deactivating an account also drop its pending
+// self-registration (and revoke its open verify and reset links), so an old
+// verification link can never activate an account an administrator turned
+// off.
+func (s *UserService) WithPendingSignups(pendingSignups ports.PendingSignupClearer) *UserService {
+	s.pendingSignups = pendingSignups
 	return s
 }
 
@@ -367,15 +377,24 @@ func (s *UserService) SetActive(ctx context.Context, actorID, userID string, act
 	if err != nil {
 		return err
 	}
-	if !active && s.invitations != nil {
+	if !active && (s.invitations != nil || s.pendingSignups != nil) {
 		// Revoke first, even when the account is already inactive (an invited
-		// walker who never accepted): if this fails nothing is deactivated, and
-		// a pending invitation can never turn the account back on afterwards.
-		if err := s.invitations.RevokeOpen(ctx, userID, s.now().UTC()); err != nil {
-			return fmt.Errorf("revoke invitations: %w", err)
+		// walker who never accepted, a self-registered account pending its
+		// email): if this fails nothing is deactivated, and neither a pending
+		// invitation nor a verification link can turn the account back on
+		// afterwards.
+		if s.pendingSignups != nil {
+			if err := s.pendingSignups.ClearPendingSignup(ctx, userID); err != nil {
+				return fmt.Errorf("clear pending signup: %w", err)
+			}
 		}
-		// Read again: an invitation accepted just before the revoke may have
-		// activated the account since the first read.
+		if s.invitations != nil {
+			if err := s.invitations.RevokeOpen(ctx, userID, s.now().UTC()); err != nil {
+				return fmt.Errorf("revoke invitations: %w", err)
+			}
+		}
+		// Read again: an invitation accepted or an email verified just before
+		// the revoke may have activated the account since the first read.
 		if existing, err = s.userRepository.FindFullById(ctx, userID); err != nil {
 			return err
 		}

@@ -80,3 +80,9 @@ type AccountTokenPort interface {
 	// case-insensitively); the zero AccountState when there is none.
 	StateOf(ctx context.Context, email string) (AccountState, error)
 }
+
+// PendingSignupClearer drops the pending self-registration of an account an
+// administrator deactivates (see AccountTokenPort.ClearPendingSignup).
+type PendingSignupClearer interface {
+	ClearPendingSignup(ctx context.Context, userID string) error
+}
