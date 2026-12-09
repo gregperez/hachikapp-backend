@@ -45,6 +45,8 @@ func setupSettingsSchema(t *testing.T, pool *pgxpool.Pool) {
 			updated_by varchar(64) NOT NULL DEFAULT 'system'
 		)`,
 		`ALTER TABLE public.app_settings ADD COLUMN IF NOT EXISTS signup_enabled boolean NULL`,
+		`ALTER TABLE public.app_settings ADD COLUMN IF NOT EXISTS password_min_length smallint NULL
+			CONSTRAINT app_settings_password_min_chk CHECK (password_min_length IS NULL OR password_min_length BETWEEN 8 AND 64)`,
 		`TRUNCATE public.app_settings`,
 		`INSERT INTO public.app_settings (id, display_name, logo_url, default_locale, version, updated_by)
 		 VALUES (1, 'Base Console', '', 'es', 1, 'system')`,
@@ -133,5 +135,58 @@ func TestSettingsStoreSignupEnabledRoundTrip(t *testing.T) {
 	}
 	if saved.SignupEnabled != nil {
 		t.Fatalf("nil must store NULL, got %v", *saved.SignupEnabled)
+	}
+}
+
+func TestSettingsStorePasswordMinLengthRoundTrip(t *testing.T) {
+	pool := testPool(t)
+	setupSettingsSchema(t, pool)
+	store := settingsstore.New(database.NewPostgresPgxForTest(pool))
+	ctx := context.Background()
+
+	current, err := store.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.PasswordMinLength != nil {
+		t.Fatalf("fresh row must read NULL, got %v", *current.PasswordMinLength)
+	}
+
+	version := current.Version
+	for _, want := range []int{8, 12, 64} {
+		value := want
+		saved, err := store.Update(ctx, version, domain.AppSettings{
+			DisplayName: "Base Console", DefaultLocale: "es", UpdatedBy: "actor-1", PasswordMinLength: &value,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.PasswordMinLength == nil || *saved.PasswordMinLength != want {
+			t.Fatalf("RETURNING min=%v want %d", saved.PasswordMinLength, want)
+		}
+		read, err := store.Get(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read.PasswordMinLength == nil || *read.PasswordMinLength != want {
+			t.Fatalf("read min=%v want %d", read.PasswordMinLength, want)
+		}
+		version = saved.Version
+	}
+
+	for _, bad := range []int{7, 65} {
+		value := bad
+		if _, err := store.Update(ctx, version, domain.AppSettings{
+			DisplayName: "Base Console", DefaultLocale: "es", UpdatedBy: "actor-1", PasswordMinLength: &value,
+		}); err == nil {
+			t.Fatalf("CHECK must reject %d", bad)
+		}
+	}
+	read, err := store.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.Version != version || read.PasswordMinLength == nil || *read.PasswordMinLength != 64 {
+		t.Fatalf("rejected writes changed the row: %+v", read)
 	}
 }

@@ -18,6 +18,7 @@ type UserService struct {
 	validation     authBasePorts.ValidationPort
 	audit          ports.PrivilegeAuditor
 	passwords      domain.PasswordBlocklist
+	policy         ports.PasswordPolicy
 	access         ports.AccessPort
 	invitations    ports.InvitationRevoker
 	pendingSignups ports.PendingSignupClearer
@@ -54,6 +55,14 @@ func NewUserService(
 		passwords:      passwordBlocklist,
 		now:            time.Now,
 	}
+}
+
+// WithPasswordPolicy sets where the minimum password length is read, on
+// every user creation and password change; nil (the default) uses
+// domain.DefaultMinPasswordRunes.
+func (s *UserService) WithPasswordPolicy(policy ports.PasswordPolicy) *UserService {
+	s.policy = policy
+	return s
 }
 
 // WithAccess enables account profiles (vet accounts and verification).
@@ -115,9 +124,10 @@ func (s *UserService) CreateWithProfile(ctx context.Context, user domain.User, p
 		// Walkers join only by owner invitation, never through the admin path.
 		return domain.ErrInvalidProfile
 	}
-	if err := domain.ValidatePasswordContext(
+	if err := domain.ValidatePasswordMin(
 		ctx,
 		user.PlainPassword(),
+		minPasswordRunes(ctx, s.policy),
 		s.passwords,
 		user.GetName(),
 		user.GetEmail(),
@@ -349,9 +359,10 @@ func (s *UserService) ChangePassword(ctx context.Context, userID, currentPasswor
 	if err != nil {
 		return err
 	}
-	if err := domain.ValidatePasswordContext(
+	if err := domain.ValidatePasswordMin(
 		ctx,
 		newPassword,
+		minPasswordRunes(ctx, s.policy),
 		s.passwords,
 		existing.GetName(),
 		existing.GetEmail(),

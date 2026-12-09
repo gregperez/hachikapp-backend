@@ -28,7 +28,7 @@ func (s *Store) Get(ctx context.Context) (domain.AppSettings, error) {
 		return domain.AppSettings{}, err
 	}
 	row := s.db.QueryRow(ctx, `
-SELECT display_name, logo_url, default_locale, signup_enabled, version, updated_at, updated_by
+SELECT display_name, logo_url, default_locale, signup_enabled, password_min_length, version, updated_at, updated_by
 FROM public.app_settings
 WHERE id = 1`)
 	settings, err := scanSettings(row)
@@ -55,15 +55,17 @@ SET display_name = $1,
     logo_url = $2,
     default_locale = $3,
     signup_enabled = $4,
+    password_min_length = $5,
     version = version + 1,
-    updated_at = $5,
-    updated_by = $6
-WHERE id = 1 AND version = $7
-RETURNING display_name, logo_url, default_locale, signup_enabled, version, updated_at, updated_by`,
+    updated_at = $6,
+    updated_by = $7
+WHERE id = 1 AND version = $8
+RETURNING display_name, logo_url, default_locale, signup_enabled, password_min_length, version, updated_at, updated_by`,
 		next.DisplayName,
 		next.LogoURL,
 		next.DefaultLocale,
 		next.SignupEnabled,
+		next.PasswordMinLength,
 		updatedAt,
 		domain.NormalizeAuditActor(next.UpdatedBy),
 		expectedVersion,
@@ -96,6 +98,7 @@ func scanSettings(row scanner) (domain.AppSettings, error) {
 		&item.LogoURL,
 		&item.DefaultLocale,
 		&item.SignupEnabled,
+		&item.PasswordMinLength,
 		&item.Version,
 		&item.UpdatedAt,
 		&item.UpdatedBy,

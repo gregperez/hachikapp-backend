@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/gregperez/hachikapp-backend/internal/core"
@@ -15,6 +16,7 @@ type SettingsService struct {
 	store         ports.SettingsPort
 	audit         ports.SettingsAuditor
 	signupDefault bool
+	logger        *slog.Logger
 	now           func() time.Time
 }
 
@@ -24,10 +26,26 @@ func NewSettingsService(store ports.SettingsPort, audit ports.SettingsAuditor, s
 	if audit == nil {
 		audit = ports.NoopSettingsAuditor{}
 	}
-	return &SettingsService{store: store, audit: audit, signupDefault: signupDefault, now: time.Now}
+	return &SettingsService{
+		store: store, audit: audit, signupDefault: signupDefault,
+		logger: slog.New(slog.DiscardHandler), now: time.Now,
+	}
 }
 
-var _ core.SettingsUseCase = (*SettingsService)(nil)
+// WithLogger sets where unreadable-settings fallbacks are logged; nil
+// discards them.
+func (s *SettingsService) WithLogger(logger *slog.Logger) *SettingsService {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	s.logger = logger
+	return s
+}
+
+var (
+	_ core.SettingsUseCase = (*SettingsService)(nil)
+	_ ports.PasswordPolicy = (*SettingsService)(nil)
+)
 
 func (s *SettingsService) Get(ctx context.Context) (domain.AppSettings, error) {
 	if s.store == nil {
@@ -53,6 +71,25 @@ func (s *SettingsService) SignupEnabled(ctx context.Context) bool {
 	return settings.SignupOn(s.signupDefault)
 }
 
+// PasswordMinLength returns the minimum password length in force right now.
+// Any read failure falls back to domain.DefaultMinPasswordRunes and is
+// logged as a warning with the class of the error only (its text may carry
+// connection details).
+func (s *SettingsService) PasswordMinLength(ctx context.Context) int {
+	settings, err := s.Get(ctx)
+	if err != nil {
+		s.logger.WarnContext(ctx, "settings unreadable; using the default minimum password length",
+			"error_class", domain.ErrorClass(err))
+		return domain.DefaultMinPasswordRunes
+	}
+	return settings.PasswordMinOn()
+}
+
+// MinLength implements ports.PasswordPolicy.
+func (s *SettingsService) MinLength(ctx context.Context) int {
+	return s.PasswordMinLength(ctx)
+}
+
 func (s *SettingsService) Update(ctx context.Context, actorID string, patch domain.AppSettingsPatch) (domain.AppSettings, error) {
 	if s.store == nil {
 		return domain.AppSettings{}, fmt.Errorf("settings store is required")
@@ -68,14 +105,19 @@ func (s *SettingsService) Update(ctx context.Context, actorID string, patch doma
 		return domain.AppSettings{}, domain.ErrStaleVersion
 	}
 	next := domain.NormalizeAppSettings(domain.AppSettings{
-		DisplayName:   patch.DisplayName,
-		LogoURL:       patch.LogoURL,
-		DefaultLocale: patch.DefaultLocale,
-		SignupEnabled: current.SignupEnabled,
-		Version:       current.Version,
-		UpdatedAt:     s.now().UTC(),
-		UpdatedBy:     domain.NormalizeAuditActor(actorID),
+		DisplayName:       patch.DisplayName,
+		LogoURL:           patch.LogoURL,
+		DefaultLocale:     patch.DefaultLocale,
+		SignupEnabled:     current.SignupEnabled,
+		PasswordMinLength: current.PasswordMinLength,
+		Version:           current.Version,
+		UpdatedAt:         s.now().UTC(),
+		UpdatedBy:         domain.NormalizeAuditActor(actorID),
 	})
+	if patch.PasswordMinLength != nil {
+		value := *patch.PasswordMinLength
+		next.PasswordMinLength = &value
+	}
 	if err := domain.ValidateAppSettings(next); err != nil {
 		return domain.AppSettings{}, err
 	}

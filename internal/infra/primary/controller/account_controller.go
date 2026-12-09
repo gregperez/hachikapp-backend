@@ -25,6 +25,7 @@ type AccountController struct {
 	signup       core.SignupUseCase
 	recovery     core.PasswordRecoveryUseCase
 	signupSwitch ports.SignupSwitch
+	policy       ports.PasswordPolicy
 	limiter      ports.LoginLimiter
 	origins      *ClientOriginResolver
 	pepper       []byte
@@ -55,6 +56,14 @@ func NewAccountController(
 		signup: signup, recovery: recovery, signupSwitch: signupSwitch,
 		limiter: limiter, origins: origins, pepper: pepper, r: r,
 	}
+}
+
+// WithPasswordPolicy sets where the public config reads the minimum password
+// length, on every request; nil (the default) publishes
+// domain.DefaultMinPasswordRunes.
+func (ac *AccountController) WithPasswordPolicy(policy ports.PasswordPolicy) *AccountController {
+	ac.policy = policy
+	return ac
 }
 
 func (ac *AccountController) RunController() {
@@ -106,19 +115,27 @@ func writeAccountAccepted(c *gin.Context) {
 
 // PublicConfig godoc
 // @Summary Get the public configuration
-// @Description No login. Feature switches the web front end needs before login: signupEnabled tells whether public signup ("Crear cuenta") is offered right now (the Ajustes switch; never cached: Cache-Control no-store).
+// @Description No login. Settings the web front end needs before login, read on every request (never cached: Cache-Control no-store): signupEnabled tells whether public signup ("Crear cuenta") is offered right now (the Ajustes switch); passwordMinLength is the minimum password length in force (Ajustes, 8 to 64; 8 while unset or when the settings cannot be read), the same value the server applies to every new or changed password.
 // @Tags Public
 // @Produce json
 // @Success 200 {object} dto.ResponseDto{data=publicconfig.PublicConfigResponse}
 // @Router /v1/public/config [get]
 func (ac *AccountController) PublicConfig() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// An admin can flip the switch at any moment: never cache the answer.
+		// An admin can change either setting at any moment: never cache the answer.
 		c.Header("Cache-Control", "no-store")
+		ctx := c.Request.Context()
+		passwordMin := domain.DefaultMinPasswordRunes
+		if ac.policy != nil {
+			passwordMin = ac.policy.MinLength(ctx)
+		}
 		c.JSON(http.StatusOK, dto.ResponseDto{
 			Status:  http.StatusOK,
 			Message: "Ok",
-			Data:    publicconfig.PublicConfigResponse{SignupEnabled: ac.signupSwitch.SignupEnabled(c.Request.Context())},
+			Data: publicconfig.PublicConfigResponse{
+				SignupEnabled:     ac.signupSwitch.SignupEnabled(ctx),
+				PasswordMinLength: passwordMin,
+			},
 		})
 	}
 }
