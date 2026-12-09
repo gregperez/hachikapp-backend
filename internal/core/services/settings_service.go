@@ -12,16 +12,19 @@ import (
 )
 
 type SettingsService struct {
-	store ports.SettingsPort
-	audit ports.SettingsAuditor
-	now   func() time.Time
+	store         ports.SettingsPort
+	audit         ports.SettingsAuditor
+	signupDefault bool
+	now           func() time.Time
 }
 
-func NewSettingsService(store ports.SettingsPort, audit ports.SettingsAuditor) *SettingsService {
+// NewSettingsService builds the settings service. signupDefault is the
+// deployment's SIGNUP_ENABLED, used while no admin has saved the switch.
+func NewSettingsService(store ports.SettingsPort, audit ports.SettingsAuditor, signupDefault bool) *SettingsService {
 	if audit == nil {
 		audit = ports.NoopSettingsAuditor{}
 	}
-	return &SettingsService{store: store, audit: audit, now: time.Now}
+	return &SettingsService{store: store, audit: audit, signupDefault: signupDefault, now: time.Now}
 }
 
 var _ core.SettingsUseCase = (*SettingsService)(nil)
@@ -38,6 +41,16 @@ func (s *SettingsService) Get(ctx context.Context) (domain.AppSettings, error) {
 		return domain.AppSettings{}, fmt.Errorf("get settings: %w", err)
 	}
 	return domain.NormalizeAppSettings(settings), nil
+}
+
+// SignupEnabled reports whether public signup is open right now. Any read
+// failure closes signup.
+func (s *SettingsService) SignupEnabled(ctx context.Context) bool {
+	settings, err := s.Get(ctx)
+	if err != nil {
+		return false
+	}
+	return settings.SignupOn(s.signupDefault)
 }
 
 func (s *SettingsService) Update(ctx context.Context, actorID string, patch domain.AppSettingsPatch) (domain.AppSettings, error) {
@@ -58,12 +71,17 @@ func (s *SettingsService) Update(ctx context.Context, actorID string, patch doma
 		DisplayName:   patch.DisplayName,
 		LogoURL:       patch.LogoURL,
 		DefaultLocale: patch.DefaultLocale,
+		SignupEnabled: current.SignupEnabled,
 		Version:       current.Version,
 		UpdatedAt:     s.now().UTC(),
 		UpdatedBy:     domain.NormalizeAuditActor(actorID),
 	})
 	if err := domain.ValidateAppSettings(next); err != nil {
 		return domain.AppSettings{}, err
+	}
+	if patch.SignupEnabled != nil {
+		value := *patch.SignupEnabled
+		next.SignupEnabled = &value
 	}
 	fields := domain.ChangedSettingFields(current, next)
 	if len(fields) == 0 {

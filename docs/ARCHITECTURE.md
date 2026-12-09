@@ -198,6 +198,16 @@ Así no hay aviso sin evento ni evento sin aviso.
   trabajadores arrancan y se drenan con el ciclo de vida `account-jobs`
   (se detiene después de `http`). Con el adaptador Log el trabajo corre en
   línea.
+- **Interruptor de registro público** (`ports.SignupSwitch`, implementado por
+  `SettingsService.SignupEnabled`): `AccountController` lo consulta en cada
+  petición de registro, verificación, reenvío y `GET /v1/public/config`
+  (`Cache-Control: no-store`); es la única compuerta (`SignupService` no
+  decide). Mientras `app_settings.signup_enabled` es `NULL` vale
+  `SIGNUP_ENABLED`; en cuanto un admin envía el interruptor desde Ajustes, la
+  base manda y la variable de entorno deja de importar: para cerrar el
+  registro, incluso en una emergencia, hay que hacerlo desde Ajustes. La
+  auditoría lista `signupEnabled` cada vez que cambia el valor guardado
+  (también `NULL` → valor). Un error de lectura cierra el registro.
 - **Retención** (`TagRetentionPurger`): a los 30 días pone las coordenadas en
   `NULL` en `tag_scans` y en el `payload` de los avisos; a los 180 días borra
   escaneos, mensajes y avisos.

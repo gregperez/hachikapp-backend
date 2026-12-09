@@ -22,23 +22,24 @@ const accountAcceptedMessage = "Si el correo es válido, te enviamos instruccion
 // verify-email and resend-verification exist only while signup is enabled;
 // password recovery always does.
 type AccountController struct {
-	signup        core.SignupUseCase
-	recovery      core.PasswordRecoveryUseCase
-	signupEnabled bool
-	limiter       ports.LoginLimiter
-	origins       *ClientOriginResolver
-	pepper        []byte
-	r             *gin.Engine
+	signup       core.SignupUseCase
+	recovery     core.PasswordRecoveryUseCase
+	signupSwitch ports.SignupSwitch
+	limiter      ports.LoginLimiter
+	origins      *ClientOriginResolver
+	pepper       []byte
+	r            *gin.Engine
 }
 
 // NewAccountController wires the routes. limiter holds the per-IP quotas of
 // verify-email, resend-verification and reset-password (signup and
 // forgot-password apply theirs in the services). pepper keys those per-IP
 // buckets (client IPs are not kept in clear); it must not be empty.
+// signupSwitch is asked on every request whether signup is open.
 func NewAccountController(
 	signup core.SignupUseCase,
 	recovery core.PasswordRecoveryUseCase,
-	signupEnabled bool,
+	signupSwitch ports.SignupSwitch,
 	limiter ports.LoginLimiter,
 	origins *ClientOriginResolver,
 	pepper []byte,
@@ -47,8 +48,11 @@ func NewAccountController(
 	if (signup != nil || recovery != nil) && len(pepper) == 0 {
 		panic("account controller: pepper must not be empty")
 	}
+	if signup != nil && signupSwitch == nil {
+		panic("account controller: signup switch is required")
+	}
 	return &AccountController{
-		signup: signup, recovery: recovery, signupEnabled: signupEnabled,
+		signup: signup, recovery: recovery, signupSwitch: signupSwitch,
 		limiter: limiter, origins: origins, pepper: pepper, r: r,
 	}
 }
@@ -71,7 +75,7 @@ func (ac *AccountController) RunController() {
 // signupOnly answers 404, like a route that does not exist, while public
 // signup is turned off.
 func (ac *AccountController) signupOnly(c *gin.Context) {
-	if !ac.signupEnabled {
+	if !ac.signupSwitch.SignupEnabled(c.Request.Context()) {
 		httpapi.WriteError(c, core.ErrSignupDisabled)
 		return
 	}
@@ -102,24 +106,26 @@ func writeAccountAccepted(c *gin.Context) {
 
 // PublicConfig godoc
 // @Summary Get the public configuration
-// @Description No login. Feature switches the web front end needs before login: signupEnabled tells whether public signup ("Crear cuenta") is offered.
+// @Description No login. Feature switches the web front end needs before login: signupEnabled tells whether public signup ("Crear cuenta") is offered right now (the Ajustes switch; never cached: Cache-Control no-store).
 // @Tags Public
 // @Produce json
 // @Success 200 {object} dto.ResponseDto{data=publicconfig.PublicConfigResponse}
 // @Router /v1/public/config [get]
 func (ac *AccountController) PublicConfig() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// An admin can flip the switch at any moment: never cache the answer.
+		c.Header("Cache-Control", "no-store")
 		c.JSON(http.StatusOK, dto.ResponseDto{
 			Status:  http.StatusOK,
 			Message: "Ok",
-			Data:    publicconfig.PublicConfigResponse{SignupEnabled: ac.signupEnabled},
+			Data:    publicconfig.PublicConfigResponse{SignupEnabled: ac.signupSwitch.SignupEnabled(c.Request.Context())},
 		})
 	}
 }
 
 // Signup godoc
 // @Summary Create an account (public signup)
-// @Description No login. Creates an owner, vet or walker account pending its email verification and emails a single-use link <frontend>/verificar/<token> (24 h). The answer is the same 202 whether or not the email already has an account (an existing one gets an "account exists" notice or, while pending, a new link). 404 while SIGNUP_ENABLED is off. Rate limited: 5/hour per IP (429); 3/hour per email (still 202, nothing sent).
+// @Description No login. Creates an owner, vet or walker account pending its email verification and emails a single-use link <frontend>/verificar/<token> (24 h). The answer is the same 202 whether or not the email already has an account (an existing one gets an "account exists" notice or, while pending, a new link). 404 while public signup is off (Ajustes; SIGNUP_ENABLED is only the default). Rate limited: 5/hour per IP (429); 3/hour per email (still 202, nothing sent).
 // @Tags Account
 // @Accept json
 // @Produce json
@@ -152,7 +158,7 @@ func (ac *AccountController) Signup() gin.HandlerFunc {
 
 // VerifyEmail godoc
 // @Summary Verify an email address
-// @Description No login. Activates the account of a verification token (from the link <frontend>/verificar/<token>; the token goes in the body, never in the URL). Unknown, used, expired or revoked tokens, and accounts an administrator deactivated, get the same 404. 404 while SIGNUP_ENABLED is off. Rate limited per IP (20/hour).
+// @Description No login. Activates the account of a verification token (from the link <frontend>/verificar/<token>; the token goes in the body, never in the URL). Unknown, used, expired or revoked tokens, and accounts an administrator deactivated, get the same 404. 404 while public signup is off (Ajustes; SIGNUP_ENABLED is only the default). Rate limited per IP (20/hour).
 // @Tags Account
 // @Accept json
 // @Param body body accountin.VerifyEmailRequest true "Verification token"
@@ -178,7 +184,7 @@ func (ac *AccountController) VerifyEmail() gin.HandlerFunc {
 
 // ResendVerification godoc
 // @Summary Send a new verification link
-// @Description No login. Emails a new verification link when the email has an account pending its verification (at most one per minute); the answer is the same 202 for any email. 404 while SIGNUP_ENABLED is off. Rate limited: 5/hour per IP (429); 3/hour per email (still 202, nothing sent).
+// @Description No login. Emails a new verification link when the email has an account pending its verification (at most one per minute); the answer is the same 202 for any email. 404 while public signup is off (Ajustes; SIGNUP_ENABLED is only the default). Rate limited: 5/hour per IP (429); 3/hour per email (still 202, nothing sent).
 // @Tags Account
 // @Accept json
 // @Produce json
@@ -205,7 +211,7 @@ func (ac *AccountController) ResendVerification() gin.HandlerFunc {
 
 // ForgotPassword godoc
 // @Summary Request a password reset link
-// @Description No login. Emails a single-use link <frontend>/restablecer/<token> (1 h) when the email belongs to an active account; the answer is the same 202 for any email. Works whatever SIGNUP_ENABLED says. Rate limited: 5/hour per IP (429); 3/hour per email (still 202, nothing sent).
+// @Description No login. Emails a single-use link <frontend>/restablecer/<token> (1 h) when the email belongs to an active account; the answer is the same 202 for any email. Works whether public signup is on or off. Rate limited: 5/hour per IP (429); 3/hour per email (still 202, nothing sent).
 // @Tags Account
 // @Accept json
 // @Produce json
@@ -231,7 +237,7 @@ func (ac *AccountController) ForgotPassword() gin.HandlerFunc {
 
 // ResetPassword godoc
 // @Summary Set a new password with a reset link
-// @Description No login. Sets the password of the active account of a reset token (from the link <frontend>/restablecer/<token>; the token goes in the body) and closes all its sessions. Unknown, used, expired or revoked tokens, and accounts no longer active, get the same 404; a password outside the policy gets 422 and the link keeps working. Works whatever SIGNUP_ENABLED says. Rate limited per IP (20/hour).
+// @Description No login. Sets the password of the active account of a reset token (from the link <frontend>/restablecer/<token>; the token goes in the body) and closes all its sessions. Unknown, used, expired or revoked tokens, and accounts no longer active, get the same 404; a password outside the policy gets 422 and the link keeps working. Works whether public signup is on or off. Rate limited per IP (20/hour).
 // @Tags Account
 // @Accept json
 // @Param body body accountin.ResetPasswordRequest true "Reset token and new password"

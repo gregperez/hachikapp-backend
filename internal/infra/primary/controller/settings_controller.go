@@ -26,17 +26,22 @@ import (
 type SettingsController struct {
 	authorization authBaseCore.AuthorizationUseCase[domain.User, *ginadapter.Context]
 	settings      core.SettingsUseCase
+	signupDefault bool
 	r             *gin.Engine
 	t             config.ITranslate
 }
 
+// NewSettingsController wires the settings routes. signupDefault is the
+// deployment's SIGNUP_ENABLED, used to report the effective signup switch
+// while no admin has saved one.
 func NewSettingsController(
 	authorization authBaseCore.AuthorizationUseCase[domain.User, *ginadapter.Context],
 	settings core.SettingsUseCase,
+	signupDefault bool,
 	r *gin.Engine,
 	t config.ITranslate,
 ) *SettingsController {
-	return &SettingsController{authorization: authorization, settings: settings, r: r, t: t}
+	return &SettingsController{authorization: authorization, settings: settings, signupDefault: signupDefault, r: r, t: t}
 }
 
 func (sc *SettingsController) RunController() {
@@ -104,14 +109,14 @@ func (sc *SettingsController) Get() gin.HandlerFunc {
 		c.JSON(http.StatusOK, dto.ResponseDto{
 			Status:  http.StatusOK,
 			Message: "Ok",
-			Data:    toSettingsResponse(settings),
+			Data:    toSettingsResponse(settings, sc.signupDefault),
 		})
 	}
 }
 
 // Update godoc
 // @Summary Update application settings
-// @Description Allowlisted branding fields with optimistic version. Unknown or protected keys return 422. Requires SETTINGS.update.
+// @Description Allowlisted branding fields and the public signup switch (signupEnabled; omit it to keep the current value) with optimistic version. Unknown or protected keys return 422. Requires SETTINGS.update.
 // @Tags Settings
 // @Security BearerAuth
 // @Accept json
@@ -151,7 +156,7 @@ func (sc *SettingsController) Update() gin.HandlerFunc {
 		c.JSON(http.StatusOK, dto.ResponseDto{
 			Status:  http.StatusOK,
 			Message: "Ok",
-			Data:    toSettingsResponse(saved),
+			Data:    toSettingsResponse(saved, sc.signupDefault),
 		})
 	}
 }
@@ -196,10 +201,11 @@ func decodeSettingsPatch(c *gin.Context) (domain.AppSettingsPatch, error) {
 		DisplayName:   req.DisplayName,
 		LogoURL:       req.LogoURL,
 		DefaultLocale: req.DefaultLocale,
+		SignupEnabled: req.SignupEnabled,
 	}, nil
 }
 
-func toSettingsResponse(settings domain.AppSettings) settingsdto.SettingsResponse {
+func toSettingsResponse(settings domain.AppSettings, signupDefault bool) settingsdto.SettingsResponse {
 	updatedAt := ""
 	if !settings.UpdatedAt.IsZero() {
 		updatedAt = settings.UpdatedAt.UTC().Format(time.RFC3339)
@@ -208,6 +214,7 @@ func toSettingsResponse(settings domain.AppSettings) settingsdto.SettingsRespons
 		DisplayName:   settings.DisplayName,
 		LogoURL:       settings.LogoURL,
 		DefaultLocale: settings.DefaultLocale,
+		SignupEnabled: settings.SignupOn(signupDefault),
 		Version:       settings.Version,
 		UpdatedAt:     updatedAt,
 		UpdatedBy:     settings.UpdatedBy,

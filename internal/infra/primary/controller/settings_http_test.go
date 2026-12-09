@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +43,9 @@ func (s *stubSettingsUC) Update(_ context.Context, actorID string, patch domain.
 	next.DisplayName = patch.DisplayName
 	next.LogoURL = patch.LogoURL
 	next.DefaultLocale = patch.DefaultLocale
+	if patch.SignupEnabled != nil {
+		next.SignupEnabled = patch.SignupEnabled
+	}
 	next.Version = patch.Version + 1
 	next.UpdatedBy = actorID
 	s.current = next
@@ -58,7 +62,7 @@ func TestSettingsPublicOmitsVersionAndSecrets(t *testing.T) {
 		DisplayName: "Acme", LogoURL: "/logo.svg", DefaultLocale: "en", Version: 4,
 		UpdatedAt: time.Date(2026, 9, 28, 18, 0, 0, 0, time.UTC), UpdatedBy: "actor-1",
 	}}
-	ctrl := NewSettingsController(guardAuthz{}, uc, gin.New(), nil)
+	ctrl := NewSettingsController(guardAuthz{}, uc, false, gin.New(), nil)
 	w := httptest.NewRecorder()
 	engine := gin.New()
 	engine.GET("/v1/settings/public", ctrl.Public())
@@ -91,20 +95,24 @@ func TestSettingsPublicOmitsVersionAndSecrets(t *testing.T) {
 
 func TestSettingsUpdateForbiddenWithoutPermission(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	ctrl := NewSettingsController(guardAuthz{user: settingsUser(), deny: true}, &stubSettingsUC{current: domain.DefaultAppSettings()}, gin.New(), nil)
+	uc := &stubSettingsUC{current: domain.DefaultAppSettings()}
+	ctrl := NewSettingsController(guardAuthz{user: settingsUser(), deny: true}, uc, false, gin.New(), nil)
 	w := httptest.NewRecorder()
 	engine := gin.New()
 	engine.PUT("/v1/settings", ginadapter.Middleware(ctrl.authorization.AuthorizeJWT()), ginadapter.Middleware(ctrl.authorization.PoliciesGuard(ginadapter.Handler(ctrl.Update()), nil, authz.EntitySettings, authz.Update)))
-	req := httptest.NewRequest(http.MethodPut, "/v1/settings", strings.NewReader(`{"version":1,"displayName":"Acme","defaultLocale":"es"}`))
+	req := httptest.NewRequest(http.MethodPut, "/v1/settings", strings.NewReader(`{"version":1,"displayName":"Acme","defaultLocale":"es","signupEnabled":true}`))
 	engine.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if uc.actor != "" || uc.patch.SignupEnabled != nil || uc.current.SignupEnabled != nil {
+		t.Fatalf("forbidden request reached the use case: patch=%+v", uc.patch)
 	}
 }
 
 func TestSettingsGetRequiresPermission(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	ctrl := NewSettingsController(guardAuthz{user: settingsUser(), deny: true}, &stubSettingsUC{current: domain.DefaultAppSettings()}, gin.New(), nil)
+	ctrl := NewSettingsController(guardAuthz{user: settingsUser(), deny: true}, &stubSettingsUC{current: domain.DefaultAppSettings()}, false, gin.New(), nil)
 	w := httptest.NewRecorder()
 	engine := gin.New()
 	engine.GET("/v1/settings", ginadapter.Middleware(ctrl.authorization.AuthorizeJWT()), ginadapter.Middleware(ctrl.authorization.PoliciesGuard(ginadapter.Handler(ctrl.Get()), nil, authz.EntitySettings, authz.Read)))
@@ -117,7 +125,7 @@ func TestSettingsGetRequiresPermission(t *testing.T) {
 func TestSettingsUpdateRejectsUnknownAndProtectedKeys(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	uc := &stubSettingsUC{current: domain.DefaultAppSettings()}
-	ctrl := NewSettingsController(guardAuthz{user: settingsUser()}, uc, gin.New(), nil)
+	ctrl := NewSettingsController(guardAuthz{user: settingsUser()}, uc, false, gin.New(), nil)
 	engine := gin.New()
 	engine.PUT("/v1/settings", ctrl.Update())
 
@@ -142,7 +150,7 @@ func TestSettingsUpdateRejectsUnknownAndProtectedKeys(t *testing.T) {
 func TestSettingsUpdateConflict(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	uc := &stubSettingsUC{current: domain.DefaultAppSettings(), err: domain.ErrStaleVersion}
-	ctrl := NewSettingsController(guardAuthz{user: settingsUser()}, uc, gin.New(), nil)
+	ctrl := NewSettingsController(guardAuthz{user: settingsUser()}, uc, false, gin.New(), nil)
 	engine := gin.New()
 	engine.PUT("/v1/settings", ctrl.Update())
 	w := httptest.NewRecorder()
@@ -156,7 +164,7 @@ func TestSettingsUpdateConflict(t *testing.T) {
 func TestSettingsUpdateSuccess(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	uc := &stubSettingsUC{current: domain.DefaultAppSettings()}
-	ctrl := NewSettingsController(guardAuthz{user: settingsUser()}, uc, gin.New(), nil)
+	ctrl := NewSettingsController(guardAuthz{user: settingsUser()}, uc, false, gin.New(), nil)
 	engine := gin.New()
 	engine.PUT("/v1/settings", ctrl.Update())
 	w := httptest.NewRecorder()
@@ -170,5 +178,122 @@ func TestSettingsUpdateSuccess(t *testing.T) {
 	}
 	if strings.Contains(w.Body.String(), "https://cdn.example.com/a.png") == false {
 		t.Fatalf("missing logo: %s", w.Body.String())
+	}
+}
+
+func settingsBoolPtr(v bool) *bool { return &v }
+
+func decodeSettingsResponse(t *testing.T, w *httptest.ResponseRecorder) settingsdto.SettingsResponse {
+	t.Helper()
+	var envelope struct {
+		Data settingsdto.SettingsResponse `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	return envelope.Data
+}
+
+func TestSettingsGetReportsEffectiveSignup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct {
+		stored     *bool
+		envDefault bool
+		want       bool
+	}{
+		{nil, true, true},
+		{nil, false, false},
+		{settingsBoolPtr(true), false, true},
+		{settingsBoolPtr(false), true, false},
+	}
+	for _, tc := range cases {
+		current := domain.DefaultAppSettings()
+		current.SignupEnabled = tc.stored
+		ctrl := NewSettingsController(guardAuthz{user: settingsUser()}, &stubSettingsUC{current: current}, tc.envDefault, gin.New(), nil)
+		engine := gin.New()
+		engine.GET("/v1/settings", ctrl.Get())
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/settings", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), `"signupEnabled":`) {
+			t.Fatalf("signupEnabled missing: %s", w.Body.String())
+		}
+		if got := decodeSettingsResponse(t, w).SignupEnabled; got != tc.want {
+			t.Fatalf("stored=%v default=%v got=%v", tc.stored, tc.envDefault, got)
+		}
+	}
+}
+
+func TestSettingsUpdateWithoutSignupKeyLeavesItUnset(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	current := domain.DefaultAppSettings()
+	current.SignupEnabled = settingsBoolPtr(true)
+	uc := &stubSettingsUC{current: current}
+	ctrl := NewSettingsController(guardAuthz{user: settingsUser()}, uc, false, gin.New(), nil)
+	engine := gin.New()
+	engine.PUT("/v1/settings", ctrl.Update())
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/v1/settings", strings.NewReader(`{"version":1,"displayName":"Acme","defaultLocale":"es"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if uc.patch.SignupEnabled != nil {
+		t.Fatalf("absent key must not reach the patch: %v", *uc.patch.SignupEnabled)
+	}
+	if !decodeSettingsResponse(t, w).SignupEnabled {
+		t.Fatalf("stored value must be kept: %s", w.Body.String())
+	}
+}
+
+func TestSettingsUpdateSignupKeyReachesPatch(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, value := range []bool{true, false} {
+		uc := &stubSettingsUC{current: domain.DefaultAppSettings()}
+		ctrl := NewSettingsController(guardAuthz{user: settingsUser()}, uc, !value, gin.New(), nil)
+		engine := gin.New()
+		engine.PUT("/v1/settings", ctrl.Update())
+		body := `{"version":1,"displayName":"Base Console","defaultLocale":"es","signupEnabled":` + map[bool]string{true: "true", false: "false"}[value] + `}`
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/v1/settings", strings.NewReader(body)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+		}
+		if uc.patch.SignupEnabled == nil || *uc.patch.SignupEnabled != value {
+			t.Fatalf("patch=%+v", uc.patch)
+		}
+		if decodeSettingsResponse(t, w).SignupEnabled != value {
+			t.Fatalf("response must carry the saved value over the default: %s", w.Body.String())
+		}
+	}
+}
+
+func TestSettingsUpdateRejectsNonBooleanSignup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	uc := &stubSettingsUC{current: domain.DefaultAppSettings()}
+	ctrl := NewSettingsController(guardAuthz{user: settingsUser()}, uc, false, gin.New(), nil)
+	engine := gin.New()
+	engine.PUT("/v1/settings", ctrl.Update())
+	w := httptest.NewRecorder()
+	// A quoted boolean is a string, not a boolean.
+	body := `{"version":1,"displayName":"Acme","defaultLocale":"es","signupEnabled":"` + strconv.FormatBool(true) + `"}`
+	engine.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/v1/settings", strings.NewReader(body)))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if uc.actor != "" {
+		t.Fatal("invalid payload must not reach the use case")
+	}
+}
+
+func TestToSettingsResponseUsesEffectiveSignup(t *testing.T) {
+	settings := domain.DefaultAppSettings()
+	if !toSettingsResponse(settings, true).SignupEnabled || toSettingsResponse(settings, false).SignupEnabled {
+		t.Fatal("NULL must follow the default")
+	}
+	settings.SignupEnabled = settingsBoolPtr(false)
+	if toSettingsResponse(settings, true).SignupEnabled {
+		t.Fatal("stored value must win over the default")
 	}
 }
