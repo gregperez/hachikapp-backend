@@ -335,7 +335,7 @@ func TestProductionStartupWarnsAboutTheResendTestSenderAndSharedIPBuckets(t *tes
 	})
 	out := buf.String()
 	for _, want := range []string{"only the Resend account owner can receive mail until a domain is verified",
-		"signup, forgot-password and reset-password share one IP bucket"} {
+		"signup, verify-email, resend-verification, forgot-password and reset-password share one IP bucket"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("startup log lacks %q: %s", want, out)
 		}

@@ -290,14 +290,14 @@ func (c Config) IsProduction() bool {
 // TrustedProxyWarning returns the startup warning for a production process
 // that trusts no proxy, or "" when there is nothing to warn about. Without
 // AUTH_TRUSTED_PROXY_CIDRS the backend ignores X-Forwarded-For, so every
-// public tag call, login, signup and password recovery proxied by the
-// frontend server shares one client address and therefore one rate-limit
-// bucket.
+// public tag call, login, signup, email verification and password recovery
+// proxied by the frontend server shares one client address and therefore
+// one rate-limit bucket.
 func (c Config) TrustedProxyWarning() string {
 	if !c.IsProduction() || len(c.Auth.TrustedProxyCIDRs) > 0 {
 		return ""
 	}
-	return "AUTH_TRUSTED_PROXY_CIDRS is empty: X-Forwarded-For is ignored, so the public tag and login rate limits are shared by every visitor behind the frontend server, and signup, forgot-password and reset-password share one IP bucket for the whole site (signup and forgot-password: 5/hour in total); add the frontend server's address"
+	return "AUTH_TRUSTED_PROXY_CIDRS is empty: X-Forwarded-For is ignored, so the public tag and login rate limits are shared by every visitor behind the frontend server, and signup, verify-email, resend-verification, forgot-password and reset-password share one IP bucket for the whole site (signup, resend-verification and forgot-password: 5/hour in total; verify-email and reset-password: 20/hour); add the frontend server's address"
 }
 
 // ResendSenderWarning returns the startup warning for a production process

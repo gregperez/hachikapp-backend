@@ -115,35 +115,46 @@ func (s *SignupService) Signup(ctx context.Context, in SignupInput) error {
 	if err != nil {
 		return fmt.Errorf("signup account state: %w", err)
 	}
+	// The job keeps the password hash only, never the plain password.
+	job := signupJob{name: in.Name, email: in.Email, passwordHash: passwordHash, accountType: in.AccountType,
+		professionalName: in.ProfessionalName, clinic: in.Clinic}
 	s.background(ctx, "signup", state.UserID, func(ctx context.Context) error {
-		return s.signupFor(ctx, in, passwordHash, state)
+		return s.signupFor(ctx, job, state)
 	})
 	return nil
+}
+
+// signupJob is what the background part of a signup needs: the normalized
+// fields and the password hash.
+type signupJob struct {
+	name, email, passwordHash string
+	accountType               domain.AccountType
+	professionalName, clinic  string
 }
 
 // signupFor is the work of a signup once the state of the email's account
 // is known: create the account, take over a pending one, notify an active
 // one, or nothing for an inactive account that is not pending.
-func (s *SignupService) signupFor(ctx context.Context, in SignupInput, passwordHash string, state ports.AccountState) error {
+func (s *SignupService) signupFor(ctx context.Context, in signupJob, state ports.AccountState) error {
 	if !state.Exists {
-		created, _, err := s.create(ctx, in, passwordHash)
+		created, _, err := s.create(ctx, in)
 		if err != nil || created {
 			return err
 		}
 		// Created concurrently: answer for the account that won.
-		if state, err = s.store.StateOf(ctx, in.Email); err != nil {
+		if state, err = s.store.StateOf(ctx, in.email); err != nil {
 			return stepError{"state_after_conflict", err}
 		}
 	}
 	switch {
 	case state.Active:
-		msg := RenderAccountExists(in.Email, "", s.baseURL+"/olvide-contrasena")
+		msg := RenderAccountExists(in.email, "", s.baseURL+"/olvide-contrasena")
 		if err := s.mailer.Send(ctx, msg); err != nil {
 			return stepError{"send_account_exists", err}
 		}
 		return nil
 	case state.PendingEmail:
-		return s.replacePending(ctx, in, passwordHash, state.UserID)
+		return s.replacePending(ctx, in, state.UserID)
 	default:
 		return nil
 	}
@@ -157,8 +168,8 @@ func (s *SignupService) signupFor(ctx context.Context, in SignupInput, passwordH
 // account older than domain.PendingSignupMaxAge is recreated from scratch.
 // Accepted residual risk: someone who signs up with another person's email
 // after them, before they click, sets the password their link activates.
-func (s *SignupService) replacePending(ctx context.Context, in SignupInput, passwordHash, userID string) error {
-	over, err := s.cooldownOver(ctx, in.Email)
+func (s *SignupService) replacePending(ctx context.Context, in signupJob, userID string) error {
+	over, err := s.cooldownOver(ctx, in.email)
 	if err != nil {
 		return err
 	}
@@ -168,8 +179,8 @@ func (s *SignupService) replacePending(ctx context.Context, in SignupInput, pass
 	}
 	now := s.now()
 	got, err := s.store.ReplacePendingSignup(ctx, ports.SignupReplacement{
-		UserID: userID, Name: in.Name, PasswordHash: passwordHash, AccountType: in.AccountType,
-		ProfessionalName: in.ProfessionalName, Clinic: in.Clinic,
+		UserID: userID, Name: in.name, PasswordHash: in.passwordHash, AccountType: in.accountType,
+		ProfessionalName: in.professionalName, Clinic: in.clinic,
 		TokenHash: hash, IssueToken: over, ExpiresAt: now.Add(domain.VerifyEmailTTL), Now: now,
 		StaleBefore: now.Add(-domain.PendingSignupMaxAge),
 	})
@@ -183,7 +194,7 @@ func (s *SignupService) replacePending(ctx context.Context, in SignupInput, pass
 	if !got.TokenIssued {
 		return nil
 	}
-	return s.sendVerification(ctx, in.Email, in.Name, token)
+	return s.sendVerification(ctx, in.email, in.name, token)
 }
 
 func (s *SignupService) VerifyEmail(ctx context.Context, token string) error {
@@ -234,13 +245,13 @@ func (s *SignupService) ResendVerification(ctx context.Context, email string) er
 // the link. created is false when the email got an account concurrently.
 // When the email cannot be sent the account stays pending: a resend after the
 // cooldown (or a new signup) sends a new link.
-func (s *SignupService) create(ctx context.Context, in SignupInput, passwordHash string) (created bool, userID string, err error) {
+func (s *SignupService) create(ctx context.Context, in signupJob) (created bool, userID string, err error) {
 	token, hash, err := s.newToken()
 	if err != nil {
 		return false, "", err
 	}
-	id, err := s.store.CreateSelfRegistered(ctx, in.Name, in.Email, passwordHash, in.AccountType,
-		in.ProfessionalName, in.Clinic, hash, s.now().Add(domain.VerifyEmailTTL))
+	id, err := s.store.CreateSelfRegistered(ctx, in.name, in.email, in.passwordHash, in.accountType,
+		in.professionalName, in.clinic, hash, s.now().Add(domain.VerifyEmailTTL))
 	if errors.Is(err, domain.ErrConflict) {
 		return false, "", nil
 	}
@@ -249,10 +260,10 @@ func (s *SignupService) create(ctx context.Context, in SignupInput, passwordHash
 	}
 	s.audit.PrivilegeChange(ctx, "signup", id, id, nil, nil)
 	// Starts the cooldown so an immediate resend does not send a second link.
-	if _, err := s.cooldownOver(ctx, in.Email); err != nil {
+	if _, err := s.cooldownOver(ctx, in.email); err != nil {
 		return true, id, err
 	}
-	return true, id, s.sendVerification(ctx, in.Email, in.Name, token)
+	return true, id, s.sendVerification(ctx, in.email, in.name, token)
 }
 
 // resendVerification replaces the open verification link of a pending

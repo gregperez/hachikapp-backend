@@ -19,17 +19,6 @@
   - `SIGNUP_ENABLED` (default `false`): off, the signup, verify-email and
     resend-verification routes answer 404; password recovery works either way.
 
-### Changed
-
-- **Production now requires a mailer**: `RESEND_API_KEY` (+ `RESEND_FROM`),
-  or `SMTP_HOST` and `SMTP_FROM`, whatever `NOTIFICATIONS_ENABLED` and
-  `SIGNUP_ENABLED` say (password recovery is always on). Without one the
-  process refuses to start.
-- The log mailer no longer logs the recipient, only the subject.
-- The production warning for an empty `AUTH_TRUSTED_PROXY_CIDRS` now also
-  says that signup, forgot-password and reset-password share one IP bucket
-  for the whole site.
-
 - Vaccine records ("Sección de vacunas"). Migration `000022`.
   - Owner routes under `/v1/pets/{id}/vaccines`: `GET` (all doses, newest
     first, with `status` and `nextDueOn`), `POST`, `PUT /{vid}` (needs
@@ -120,10 +109,22 @@
   - New configuration: `NOTIFICATIONS_ENABLED` (default `true`; when `false`
     in-app notices are still created but no emails are queued and the
     dispatcher does not start), `SMTP_HOST`, `SMTP_PORT` (default 587),
-    `SMTP_USER`, `SMTP_PASSWORD` (secret) and `SMTP_FROM`. Without `SMTP_HOST`
-    emails are only logged. In production with notifications enabled,
-    `SMTP_HOST` and `SMTP_FROM` are required. SMTP supports STARTTLS on
-    ports 587/25 only; implicit TLS on port 465 is not supported.
+    `SMTP_USER`, `SMTP_PASSWORD` (secret) and `SMTP_FROM`. The mailer is
+    chosen as Resend (`RESEND_API_KEY`) > SMTP (`SMTP_HOST`) > log (subject
+    only; development and tests). Production always requires Resend or SMTP
+    (see Changed). SMTP supports STARTTLS on ports 587/25 only; implicit TLS
+    on port 465 is not supported.
+
+### Changed
+
+- **Production now requires a mailer**: `RESEND_API_KEY` (+ `RESEND_FROM`),
+  or `SMTP_HOST` and `SMTP_FROM`, whatever `NOTIFICATIONS_ENABLED` and
+  `SIGNUP_ENABLED` say (password recovery is always on). Without one the
+  process refuses to start.
+- The log mailer no longer logs the recipient, only the subject.
+- The production warning for an empty `AUTH_TRUSTED_PROXY_CIDRS` now also
+  says that signup, verify-email, resend-verification, forgot-password and
+  reset-password share one IP bucket for the whole site.
 
 ### Breaking
 

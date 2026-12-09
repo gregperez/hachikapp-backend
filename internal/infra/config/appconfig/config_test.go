@@ -411,7 +411,8 @@ func TestTrustedProxyWarning(t *testing.T) {
 	if !strings.Contains(w, "AUTH_TRUSTED_PROXY_CIDRS") || !strings.Contains(w, "every visitor") {
 		t.Fatalf("production without trusted proxies: warning=%q", w)
 	}
-	for _, route := range []string{"signup", "forgot-password", "reset-password", "one IP bucket for the whole site"} {
+	for _, route := range []string{"signup", "verify-email", "resend-verification", "forgot-password", "reset-password",
+		"one IP bucket for the whole site", "5/hour", "20/hour"} {
 		if !strings.Contains(w, route) {
 			t.Fatalf("warning does not mention %q: %q", route, w)
 		}
