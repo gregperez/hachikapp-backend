@@ -14,6 +14,8 @@ type SettingsResponse struct {
 	DisplayName   string `json:"displayName"`
 	LogoURL       string `json:"logoUrl"`
 	DefaultLocale string `json:"defaultLocale"`
+	// SignupEnabled is the effective public-signup switch.
+	SignupEnabled bool   `json:"signupEnabled"`
 	Version       int64  `json:"version"`
 	UpdatedAt     string `json:"updatedAt,omitempty"`
 	UpdatedBy     string `json:"updatedBy,omitempty"`
@@ -26,4 +28,6 @@ type UpdateSettingsRequest struct {
 	DisplayName   string `json:"displayName"`
 	LogoURL       string `json:"logoUrl"`
 	DefaultLocale string `json:"defaultLocale"`
+	// SignupEnabled opens or closes public signup. Omit it to keep the current value.
+	SignupEnabled *bool `json:"signupEnabled,omitempty"`
 }

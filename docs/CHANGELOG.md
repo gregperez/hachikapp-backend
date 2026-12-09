@@ -4,6 +4,19 @@
 
 ### Added
 
+- Public signup switch in Ajustes. Migration `000025` (nullable
+  `app_settings.signup_enabled`). `GET/PUT /v1/settings` carry the effective
+  `signupEnabled`; `PUT` without the key keeps the stored value. The signup,
+  verify-email and resend-verification routes and `GET /v1/public/config`
+  (now `Cache-Control: no-store`) ask the switch on every request, so a
+  change applies without a restart; if the settings cannot be read, signup
+  stays closed. The settings audit lists `signupEnabled` whenever the stored
+  value changes (names only).
+- `SIGNUP_ENABLED` is now only the default until an admin saves the switch
+  from Ajustes. From then on the database value decides and the variable is
+  ignored: to close signup afterwards, even in an emergency, use Ajustes, not
+  the environment variable.
+
 - Public signup and password recovery ("Registro público"). Migration
   `000024`. Public routes: `POST /v1/auth/signup`, `/verify-email`,
   `/resend-verification`, `/forgot-password`, `/reset-password` and

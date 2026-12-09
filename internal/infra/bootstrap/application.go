@@ -195,7 +195,7 @@ func (a *Application) wire(opts Options) error {
 	userUseCase := services.NewUserService(users, validation, recorder, blocklist).WithAccess(accessStore)
 	sessionUseCase := services.NewSessionService(refreshStore)
 	auditUseCase := services.NewAuditService(auditStore)
-	settingsUseCase := services.NewSettingsService(settingsStore, recorder)
+	settingsUseCase := services.NewSettingsService(settingsStore, recorder, opts.Config.Signup.Enabled)
 	petStore := petstore.New(a.DB)
 	photoStore := petstore.NewPhotoStore(a.DB)
 	petUseCase := services.NewPetService(petStore, photoStore).WithProfiles(accessStore)
@@ -253,10 +253,13 @@ func (a *Application) wire(opts Options) error {
 	}
 	accountPepper := []byte(opts.Config.Public.VisitorPepper)
 	// The account work after the state lookup (link, audit, email) runs in
-	// accountJobs, which sends through the configured mailer.
+	// accountJobs, which sends through the configured mailer. Whether signup
+	// is open is the settings switch, which the account controller asks on
+	// every request (SIGNUP_ENABLED is only its default), so an admin's change
+	// applies without a restart.
 	signupUseCase := services.NewSignupService(
 		accountStore, a.Mailer, validation, blocklist, accountLimiter, recorder,
-		accountPepper, opts.Config.Public.BaseURL, opts.Config.Signup.Enabled, rand.Reader,
+		accountPepper, opts.Config.Public.BaseURL, rand.Reader,
 	).WithLogger(a.Logger).WithJobs(accountJobs)
 	// Same hasher as authBase's login (validation), so the dummy hash the
 	// unverified-login check compares against has the same cost.
@@ -357,6 +360,7 @@ func (a *Application) wire(opts Options) error {
 				Signup:         signupUseCase,
 				Recovery:       recoveryUseCase,
 				SignupEnabled:  opts.Config.Signup.Enabled,
+				SignupSwitch:   settingsUseCase,
 				AccountLimiter: accountLimiter,
 				PublicBaseURL:  opts.Config.Public.BaseURL,
 				VisitorPepper:  []byte(opts.Config.Public.VisitorPepper),
@@ -525,6 +529,7 @@ type routeDeps struct {
 	Signup         core.SignupUseCase
 	Recovery       *services.PasswordRecoveryService
 	SignupEnabled  bool
+	SignupSwitch   ports.SignupSwitch
 	AccountLimiter ports.LoginLimiter
 	PublicBaseURL  string
 	VisitorPepper  []byte
@@ -553,7 +558,7 @@ func registerRoutes(r *gin.Engine, deps routeDeps) {
 	).RunController()
 	controller.NewSessionController(deps.Authz, deps.Sessions, deps.Tokens, r, deps.Translate).RunController()
 	controller.NewAuditController(deps.Authz, deps.Audits, r, deps.Translate).RunController()
-	controller.NewSettingsController(deps.Authz, deps.Settings, r, deps.Translate).RunController()
+	controller.NewSettingsController(deps.Authz, deps.Settings, deps.SignupEnabled, r, deps.Translate).RunController()
 	controller.NewUserController(deps.Authz, deps.Users, r, deps.Translate).RunController()
 	controller.NewRoleController(deps.Authz, deps.Roles, r, deps.Translate).RunController()
 	controller.NewPetController(deps.Authz, deps.Pets, r, deps.Translate).RunController()
@@ -565,7 +570,7 @@ func registerRoutes(r *gin.Engine, deps routeDeps) {
 	controller.NewAccessController(deps.Authz, deps.Access, deps.AccessLimiter, r).RunController()
 	controller.NewInvitationController(deps.Invitations, deps.PublicLimiter, deps.OriginResolver, deps.VisitorPepper, r).RunController()
 	controller.NewSharedController(deps.Authz, deps.Shared, r).WithVaccines(deps.VetVaccines).RunController()
-	controller.NewAccountController(deps.Signup, deps.Recovery, deps.SignupEnabled, deps.AccountLimiter,
+	controller.NewAccountController(deps.Signup, deps.Recovery, deps.SignupSwitch, deps.AccountLimiter,
 		deps.OriginResolver, deps.VisitorPepper, r).RunController()
 }
 

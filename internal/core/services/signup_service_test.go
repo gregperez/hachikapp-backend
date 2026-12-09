@@ -318,7 +318,7 @@ type signupFixture struct {
 	now     time.Time
 }
 
-func newSignupFixture(t *testing.T, enabled bool) *signupFixture {
+func newSignupFixture(t *testing.T) *signupFixture {
 	t.Helper()
 	f := &signupFixture{store: newMemAccounts(), mail: &memMailer{}, audit: &memAudit{},
 		now: time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)}
@@ -332,7 +332,7 @@ func newSignupFixture(t *testing.T, enabled bool) *signupFixture {
 	}
 	f.limiter = limiter
 	f.svc = services.NewSignupService(f.store, f.mail, passwordValidation{}, nil, limiter, f.audit,
-		[]byte("test-pepper"), signupBaseURL, enabled, rand.Reader).
+		[]byte("test-pepper"), signupBaseURL, rand.Reader).
 		WithClock(func() time.Time { return f.now })
 	return f
 }
@@ -376,7 +376,7 @@ func TestSignup_NewAccountIsPendingAndGetsOneVerifyEmail(t *testing.T) {
 	for _, in := range cases {
 		t.Run(string(in.AccountType), func(t *testing.T) {
 			t.Parallel()
-			f := newSignupFixture(t, true)
+			f := newSignupFixture(t)
 			ctx := context.Background()
 			if err := f.svc.Signup(ctx, in); err != nil {
 				t.Fatal(err)
@@ -454,7 +454,7 @@ func TestSignup_ValidationErrors(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			f := newSignupFixture(t, true)
+			f := newSignupFixture(t)
 			in := ownerSignup("ana@example.test")
 			tc.mutate(&in)
 			if err := f.svc.Signup(context.Background(), in); !errors.Is(err, tc.want) {
@@ -469,7 +469,7 @@ func TestSignup_ValidationErrors(t *testing.T) {
 
 func TestSignup_ActiveEmailGetsAccountExistsNotice(t *testing.T) {
 	t.Parallel()
-	f := newSignupFixture(t, true)
+	f := newSignupFixture(t)
 	f.store.put(memAccount{id: "u-active", name: "Ana", email: "Ana@Example.test", kind: domain.AccountOwner, active: true})
 	if err := f.svc.Signup(context.Background(), ownerSignup("ana@example.test")); err != nil {
 		t.Fatal(err)
@@ -494,7 +494,7 @@ func TestSignup_ActiveEmailGetsAccountExistsNotice(t *testing.T) {
 
 func TestSignup_PendingEmailIsTakenOverByTheNewSignup(t *testing.T) {
 	t.Parallel()
-	f := newSignupFixture(t, true)
+	f := newSignupFixture(t)
 	ctx := context.Background()
 	if err := f.svc.Signup(ctx, ownerSignup("ana@example.test")); err != nil {
 		t.Fatal(err)
@@ -545,7 +545,7 @@ func TestSignup_PendingEmailIsTakenOverByTheNewSignup(t *testing.T) {
 
 func TestSignup_StalePendingAccountIsRecreated(t *testing.T) {
 	t.Parallel()
-	f := newSignupFixture(t, true)
+	f := newSignupFixture(t)
 	ctx := context.Background()
 	f.store.put(memAccount{id: "u-old", name: "Old", email: "ana@example.test", passwordHash: "old", kind: domain.AccountWalker,
 		state: domain.SignupPendingEmail, created: f.now.Add(-domain.PendingSignupMaxAge - time.Hour)})
@@ -570,7 +570,7 @@ func TestSignup_StalePendingAccountIsRecreated(t *testing.T) {
 
 func TestSignup_ActiveAccountIsNeverTakenOver(t *testing.T) {
 	t.Parallel()
-	f := newSignupFixture(t, true)
+	f := newSignupFixture(t)
 	before := memAccount{id: "u-act", name: "Ana", email: "ana@example.test", passwordHash: "mine", kind: domain.AccountOwner,
 		active: true, created: f.now.Add(-30 * 24 * time.Hour)}
 	f.store.put(before)
@@ -597,7 +597,7 @@ func TestSignup_InactiveForeignAccountsGetNothing(t *testing.T) {
 	for name, acc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			f := newSignupFixture(t, true)
+			f := newSignupFixture(t)
 			f.store.put(acc)
 			if err := f.svc.Signup(context.Background(), ownerSignup("ana@example.test")); err != nil {
 				t.Fatal(err)
@@ -617,7 +617,7 @@ func TestSignup_InactiveForeignAccountsGetNothing(t *testing.T) {
 
 func TestSignup_PerEmailLimitIsSilent(t *testing.T) {
 	t.Parallel()
-	f := newSignupFixture(t, true)
+	f := newSignupFixture(t)
 	f.store.put(memAccount{id: "u-active", email: "ana@example.test", kind: domain.AccountOwner, active: true})
 	ctx := context.Background()
 	for i := 0; i < 3; i++ {
@@ -645,7 +645,7 @@ func TestSignup_PerEmailLimitKeyIsNotTheEmail(t *testing.T) {
 	t.Parallel()
 	limiter := &recordingLimiter{}
 	svc := services.NewSignupService(newMemAccounts(), &memMailer{}, passwordValidation{}, nil, limiter, &memAudit{},
-		[]byte("test-pepper"), signupBaseURL, true, rand.Reader)
+		[]byte("test-pepper"), signupBaseURL, rand.Reader)
 	if err := svc.Signup(context.Background(), ownerSignup("Ana@Example.test")); err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +666,7 @@ func TestSignup_PerEmailLimitKeyIsNotTheEmail(t *testing.T) {
 
 func TestSignup_IPLimitIsTooManyRequests(t *testing.T) {
 	t.Parallel()
-	f := newSignupFixture(t, true)
+	f := newSignupFixture(t)
 	ctx := context.Background()
 	for i := 0; i < 5; i++ {
 		if err := f.svc.Signup(ctx, ownerSignup(fmt.Sprintf("u%d@example.test", i))); err != nil {
@@ -686,27 +686,9 @@ func TestSignup_IPLimitIsTooManyRequests(t *testing.T) {
 	}
 }
 
-func TestSignup_DisabledAnswersSignupDisabled(t *testing.T) {
-	t.Parallel()
-	f := newSignupFixture(t, false)
-	ctx := context.Background()
-	if err := f.svc.Signup(ctx, ownerSignup("ana@example.test")); !errors.Is(err, core.ErrSignupDisabled) {
-		t.Fatalf("signup err=%v", err)
-	}
-	if err := f.svc.VerifyEmail(ctx, "x"); !errors.Is(err, core.ErrSignupDisabled) {
-		t.Fatalf("verify err=%v", err)
-	}
-	if err := f.svc.ResendVerification(ctx, "ana@example.test"); !errors.Is(err, core.ErrSignupDisabled) {
-		t.Fatalf("resend err=%v", err)
-	}
-	if _, ok := f.store.get("ana@example.test"); ok || f.mail.count() != 0 {
-		t.Fatal("disabled signup did something")
-	}
-}
-
 func TestVerifyEmail_ActivatesOnceAndAudits(t *testing.T) {
 	t.Parallel()
-	f := newSignupFixture(t, true)
+	f := newSignupFixture(t)
 	ctx := context.Background()
 	if err := f.svc.Signup(ctx, ownerSignup("ana@example.test")); err != nil {
 		t.Fatal(err)
@@ -733,7 +715,7 @@ func TestVerifyEmail_ActivatesOnceAndAudits(t *testing.T) {
 
 func TestVerifyEmail_RejectsExpiredWrongPurposeAndMalformed(t *testing.T) {
 	t.Parallel()
-	f := newSignupFixture(t, true)
+	f := newSignupFixture(t)
 	ctx := context.Background()
 	if err := f.svc.Signup(ctx, ownerSignup("ana@example.test")); err != nil {
 		t.Fatal(err)
@@ -766,7 +748,7 @@ func TestVerifyEmail_RejectsExpiredWrongPurposeAndMalformed(t *testing.T) {
 
 func TestVerifyEmail_NeverActivatesAdminDeactivatedAccount(t *testing.T) {
 	t.Parallel()
-	f := newSignupFixture(t, true)
+	f := newSignupFixture(t)
 	ctx := context.Background()
 	if err := f.svc.Signup(ctx, ownerSignup("ana@example.test")); err != nil {
 		t.Fatal(err)
@@ -791,7 +773,7 @@ func TestVerifyEmail_NeverActivatesAdminDeactivatedAccount(t *testing.T) {
 
 func TestResendVerification_AlwaysNil(t *testing.T) {
 	t.Parallel()
-	f := newSignupFixture(t, true)
+	f := newSignupFixture(t)
 	ctx := context.Background()
 	f.store.put(memAccount{id: "u-active", email: "act@example.test", kind: domain.AccountOwner, active: true})
 
@@ -828,7 +810,7 @@ func TestResendVerification_AlwaysNil(t *testing.T) {
 	}
 
 	// Per-email limit (3/hour) is silent too.
-	g := newSignupFixture(t, true)
+	g := newSignupFixture(t)
 	if err := g.svc.Signup(ctx, ownerSignup("ana@example.test")); err != nil {
 		t.Fatal(err)
 	}
@@ -939,7 +921,7 @@ func TestSignup_FailuresAfterTheStateAnswerNilAndLogNoSecrets(t *testing.T) {
 				}
 				var logs bytes.Buffer
 				svc := services.NewSignupService(store, mailer, passwordValidation{}, nil, lim, &memAudit{},
-					[]byte("test-pepper"), signupBaseURL, true, random).
+					[]byte("test-pepper"), signupBaseURL, random).
 					WithClock(func() time.Time { return now }).
 					WithLogger(slog.New(slog.NewTextHandler(&logs, nil)))
 				ctx := context.Background()
@@ -974,7 +956,7 @@ func TestSignup_FailuresAfterTheStateAnswerNilAndLogNoSecrets(t *testing.T) {
 
 func TestSignup_FailedVerificationEmailKeepsAccountAndResendWorks(t *testing.T) {
 	t.Parallel()
-	f := newSignupFixture(t, true)
+	f := newSignupFixture(t)
 	ctx := context.Background()
 	f.mail.err = errors.New("smtp down")
 	if err := f.svc.Signup(ctx, ownerSignup("ana@example.test")); err != nil {
@@ -999,7 +981,7 @@ func TestSignup_ErrorsBeforeTheStateAreReturned(t *testing.T) {
 	ctx := context.Background()
 	stateErr := errors.New("db down")
 	svc := services.NewSignupService(stateFailingStore{newMemAccounts(), stateErr}, &memMailer{}, passwordValidation{}, nil,
-		&recordingLimiter{}, nil, []byte("test-pepper"), signupBaseURL, true, rand.Reader)
+		&recordingLimiter{}, nil, []byte("test-pepper"), signupBaseURL, rand.Reader)
 	if err := svc.Signup(ctx, ownerSignup("ana@example.test")); !errors.Is(err, stateErr) {
 		t.Fatalf("signup err=%v", err)
 	}
@@ -1010,7 +992,7 @@ func TestSignup_ErrorsBeforeTheStateAreReturned(t *testing.T) {
 
 func TestSignup_EmptyIPIsAnError(t *testing.T) {
 	t.Parallel()
-	f := newSignupFixture(t, true)
+	f := newSignupFixture(t)
 	in := ownerSignup("ana@example.test")
 	in.IP = " "
 	err := f.svc.Signup(context.Background(), in)
@@ -1080,7 +1062,7 @@ func TestSignup_StateFailureAfterAConcurrentCreationAnswersNil(t *testing.T) {
 	store := &conflictThenStateFails{memAccounts: newMemAccounts()}
 	var logs bytes.Buffer
 	svc := services.NewSignupService(store, &memMailer{}, passwordValidation{}, nil, &recordingLimiter{}, nil,
-		[]byte("test-pepper"), signupBaseURL, true, rand.Reader).
+		[]byte("test-pepper"), signupBaseURL, rand.Reader).
 		WithLogger(slog.New(slog.NewTextHandler(&logs, nil)))
 	if err := svc.Signup(context.Background(), ownerSignup("ana@example.test")); err != nil {
 		t.Fatalf("err=%v, want nil", err)
@@ -1130,7 +1112,7 @@ func TestSignup_RequestPathOnlyLooksUpTheState(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			f := newSignupFixture(t, true)
+			f := newSignupFixture(t)
 			seed(f.store)
 			jobs := &heldJobs{}
 			f.svc.WithJobs(jobs)
@@ -1156,7 +1138,7 @@ func TestSignup_RequestPathOnlyLooksUpTheState(t *testing.T) {
 
 func TestResendVerification_RequestPathOnlyLooksUpTheState(t *testing.T) {
 	t.Parallel()
-	f := newSignupFixture(t, true)
+	f := newSignupFixture(t)
 	f.store.put(memAccount{id: "u-pen", email: "ana@example.test", state: domain.SignupPendingEmail})
 	jobs := &heldJobs{}
 	f.svc.WithJobs(jobs)
@@ -1181,7 +1163,7 @@ func (closedJobs) Run(context.Context, func(context.Context) error) error {
 
 func TestSignup_JobNotHandedOverIsLoggedAndAnsweredAsUsual(t *testing.T) {
 	t.Parallel()
-	f := newSignupFixture(t, true)
+	f := newSignupFixture(t)
 	var logs bytes.Buffer
 	f.svc.WithJobs(closedJobs{}).WithLogger(slog.New(slog.NewTextHandler(&logs, nil)))
 	if err := f.svc.Signup(context.Background(), ownerSignup("ana@example.test")); err != nil {

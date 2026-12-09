@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -47,24 +48,67 @@ func TestBootstrap_RegistersAccountRoutes(t *testing.T) {
 	}
 }
 
-func TestBootstrap_PublicConfigFollowsSignupEnabled(t *testing.T) {
-	t.Parallel()
-	for _, enabled := range []bool{true, false} {
-		app := compose(t, testLogger(nil), func(o *bootstrap.Options) { o.Config.Signup.Enabled = enabled })
-		w := httptest.NewRecorder()
-		app.Engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/public/config", nil))
-		want := `"signupEnabled":` + map[bool]string{true: "true", false: "false"}[enabled]
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), want) {
-			t.Fatalf("enabled=%v code=%d body=%s", enabled, w.Code, w.Body.String())
-		}
-		w = httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/v1/auth/resend-verification", strings.NewReader(`{"email":"ana@example.test"}`))
-		req.Header.Set("Content-Type", "application/json")
-		app.Engine.ServeHTTP(w, req)
-		if enabled == (w.Code == http.StatusNotFound) {
-			t.Fatalf("enabled=%v resend code=%d", enabled, w.Code)
+// Against the database: SIGNUP_ENABLED is only the default while no admin
+// has saved the switch; once saved, the stored value wins and a change is
+// seen by the next request, without composing the application again.
+func TestBootstrap_PublicConfigFollowsTheSignupSetting(t *testing.T) {
+	dsn, err := testdb.RequireURL()
+	if err != nil {
+		t.Skip(err.Error())
+	}
+	pool := openProbePool(t, dsn)
+	ctx := context.Background()
+	var migrated bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns
+		WHERE table_schema = 'public' AND table_name = 'app_settings' AND column_name = 'signup_enabled')`).Scan(&migrated); err != nil || !migrated {
+		t.Skip("public.app_settings.signup_enabled missing: run migrations first")
+	}
+	store := func(value *bool) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `INSERT INTO public.app_settings (id, display_name, default_locale, signup_enabled)
+			VALUES (1, 'Base Console', 'es', $1)
+			ON CONFLICT (id) DO UPDATE SET signup_enabled = EXCLUDED.signup_enabled`, value); err != nil {
+			t.Fatal(err)
 		}
 	}
+	store(nil)
+	t.Cleanup(func() { store(nil) })
+
+	db := database.NewPostgresPgxForTest(pool)
+	check := func(app *bootstrap.Application, want bool) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		app.Engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/public/config", nil))
+		if body := `"signupEnabled":` + strconv.FormatBool(want); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), body) {
+			t.Fatalf("want signup %v: config code=%d body=%s", want, w.Code, w.Body.String())
+		}
+		w = httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/auth/resend-verification", strings.NewReader(`{"email":"signup-switch@example.test"}`))
+		req.Header.Set("Content-Type", "application/json")
+		app.Engine.ServeHTTP(w, req)
+		if wantCode := map[bool]int{true: http.StatusAccepted, false: http.StatusNotFound}[want]; w.Code != wantCode {
+			t.Fatalf("want signup %v: resend code=%d body=%s", want, w.Code, w.Body.String())
+		}
+	}
+
+	// Nothing saved: the deployment default.
+	for _, enabled := range []bool{true, false} {
+		check(compose(t, testLogger(nil), func(o *bootstrap.Options) {
+			o.DB = db
+			o.Config.Signup.Enabled = enabled
+		}), enabled)
+	}
+
+	// SIGNUP_ENABLED=false, an admin turns signup on, then off again.
+	app := compose(t, testLogger(nil), func(o *bootstrap.Options) {
+		o.DB = db
+		o.Config.Signup.Enabled = false
+	})
+	on, off := true, false
+	store(&on)
+	check(app, true)
+	store(&off)
+	check(app, false)
 }
 
 // Account emails go through the background queue (closed on shutdown, after
@@ -117,7 +161,8 @@ func (r *recordingCloser) Close(context.Context) error {
 	return nil
 }
 
-// fixedSignup accepts every signup and recovery request and refuses tokens.
+// fixedSignup keeps signup on, accepts every signup and recovery request and
+// refuses tokens.
 type fixedSignup struct{}
 
 func (fixedSignup) Signup(context.Context, core.SignupInput) error   { return nil }
@@ -125,6 +170,7 @@ func (fixedSignup) VerifyEmail(context.Context, string) error        { return do
 func (fixedSignup) ResendVerification(context.Context, string) error { return nil }
 func (fixedSignup) Forgot(context.Context, string, string) error     { return nil }
 func (fixedSignup) Reset(context.Context, string, string) error      { return domain.ErrAccountTokenInvalid }
+func (fixedSignup) SignupEnabled(context.Context) bool               { return true }
 
 func TestAccessLogNeverHoldsAccountTokensOrPasswords(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -139,7 +185,7 @@ func TestAccessLogNeverHoldsAccountTokensOrPasswords(t *testing.T) {
 	r := bootstrap.NewEngine(bootstrap.HTTPDeps{
 		Config: cfg, Gate: bootstrap.NewReadyGate(nil), Logger: slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Register: func(eng *gin.Engine) {
-			controller.NewAccountController(fixedSignup{}, fixedSignup{}, true, nil, nil, []byte("pepper"), eng).RunController()
+			controller.NewAccountController(fixedSignup{}, fixedSignup{}, fixedSignup{}, nil, nil, []byte("pepper"), eng).RunController()
 		},
 	})
 	for _, tc := range []struct{ path, body string }{

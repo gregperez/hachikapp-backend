@@ -6,18 +6,21 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gregperez/hachikapp-backend/internal/core"
 	"github.com/gregperez/hachikapp-backend/internal/core/domain"
+	"github.com/gregperez/hachikapp-backend/internal/core/ports"
+	"github.com/gregperez/hachikapp-backend/internal/core/services"
 	"github.com/gregperez/hachikapp-backend/internal/infra/primary/httpapi"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/ratelimit"
 )
 
-// stubSignup records calls and answers err (or ErrSignupDisabled when the
-// fixture says signup is off, like the real service).
+// stubSignup records calls and answers err. Whether signup is open is the
+// controller's switch, not the stub's.
 type stubSignup struct {
 	err                        error
 	signups, verifies, resends int
@@ -62,7 +65,25 @@ func (s *stubRecovery) Reset(_ context.Context, token, password string) error {
 	return s.err
 }
 
+// toggleSwitch is a signup switch an admin can flip while the engine runs.
+type toggleSwitch struct {
+	on      atomic.Bool
+	lookups atomic.Int32
+}
+
+func (s *toggleSwitch) SignupEnabled(context.Context) bool {
+	s.lookups.Add(1)
+	return s.on.Load()
+}
+
 func accountEngine(t *testing.T, signup *stubSignup, recovery *stubRecovery, enabled bool) *gin.Engine {
+	t.Helper()
+	sw := &toggleSwitch{}
+	sw.on.Store(enabled)
+	return accountEngineWithSwitch(t, signup, recovery, sw)
+}
+
+func accountEngineWithSwitch(t *testing.T, signup *stubSignup, recovery *stubRecovery, sw ports.SignupSwitch) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	limiter, err := ratelimit.NewMemory(ratelimit.Config{Scopes: ratelimit.AccountScopes(), MaxEntries: 100})
@@ -70,7 +91,7 @@ func accountEngine(t *testing.T, signup *stubSignup, recovery *stubRecovery, ena
 		t.Fatal(err)
 	}
 	engine := gin.New()
-	NewAccountController(signup, recovery, enabled, limiter, nil, []byte("pepper"), engine).RunController()
+	NewAccountController(signup, recovery, sw, limiter, nil, []byte("pepper"), engine).RunController()
 	return engine
 }
 
@@ -252,7 +273,7 @@ func TestAccountHTTP_SignupDisabledHidesSignupButNotRecovery(t *testing.T) {
 	if w := doPet(engine, http.MethodPost, "/v1/auth/reset-password", resetJSON, "application/json"); w.Code != http.StatusNoContent {
 		t.Fatalf("reset code=%d", w.Code)
 	}
-	// The service's own answer when it is off maps to the same 404.
+	// ErrSignupDisabled maps to the same 404 wherever it comes from.
 	w := doPet(accountEngine(t, &stubSignup{err: core.ErrSignupDisabled}, recovery, true), http.MethodPost, "/v1/auth/signup", signupJSON, "application/json")
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("service disabled code=%d", w.Code)
@@ -326,6 +347,105 @@ func TestAccountHTTP_PublicConfig(t *testing.T) {
 		if w.Code != http.StatusOK || env.Status != http.StatusOK || env.Data.SignupEnabled == nil || *env.Data.SignupEnabled != enabled {
 			t.Fatalf("enabled=%v code=%d body=%s", enabled, w.Code, w.Body.String())
 		}
+		// The switch can change at any moment: no cache may keep an old answer.
+		if got := w.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("Cache-Control=%q, want no-store", got)
+		}
+	}
+}
+
+// An admin flipping the switch takes effect on the next request, without
+// building the controller again.
+func TestAccountHTTP_SignupSwitchIsAskedPerRequest(t *testing.T) {
+	signup, sw := &stubSignup{}, &toggleSwitch{}
+	engine := accountEngineWithSwitch(t, signup, &stubRecovery{}, sw)
+	publicSignup := func() bool {
+		t.Helper()
+		w := doPet(engine, http.MethodGet, "/v1/public/config", "", "")
+		var env struct {
+			Data struct {
+				SignupEnabled bool `json:"signupEnabled"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("config code=%d body=%s err=%v", w.Code, w.Body.String(), err)
+		}
+		return env.Data.SignupEnabled
+	}
+
+	if w := doPet(engine, http.MethodPost, "/v1/auth/signup", signupJSON, "application/json"); w.Code != http.StatusNotFound {
+		t.Fatalf("off: signup code=%d", w.Code)
+	}
+	if publicSignup() {
+		t.Fatal("off: public config says signup is on")
+	}
+
+	sw.on.Store(true)
+	for _, tc := range []struct {
+		path, body string
+		want       int
+	}{
+		{"/v1/auth/signup", signupJSON, http.StatusAccepted},
+		{"/v1/auth/verify-email", tokenJSON, http.StatusNoContent},
+		{"/v1/auth/resend-verification", emailJSON, http.StatusAccepted},
+	} {
+		if w := doPet(engine, http.MethodPost, tc.path, tc.body, "application/json"); w.Code != tc.want {
+			t.Fatalf("on: %s code=%d body=%s", tc.path, w.Code, w.Body.String())
+		}
+	}
+	if !publicSignup() {
+		t.Fatal("on: public config says signup is off")
+	}
+	if signup.signups != 1 || signup.verifies != 1 || signup.resends != 1 {
+		t.Fatalf("on: service calls signup=%d verify=%d resend=%d", signup.signups, signup.verifies, signup.resends)
+	}
+
+	sw.on.Store(false)
+	if w := doPet(engine, http.MethodPost, "/v1/auth/resend-verification", emailJSON, "application/json"); w.Code != http.StatusNotFound {
+		t.Fatalf("off again: resend code=%d", w.Code)
+	}
+	if publicSignup() {
+		t.Fatal("off again: public config says signup is on")
+	}
+	if n := sw.lookups.Load(); n != 8 {
+		t.Fatalf("switch lookups=%d, want one per signup-gated request and config read (8)", n)
+	}
+}
+
+// failingSettings is a settings store whose reads always fail.
+type failingSettings struct{}
+
+func (failingSettings) Get(context.Context) (domain.AppSettings, error) {
+	return domain.AppSettings{}, errors.New("database down")
+}
+
+func (failingSettings) Update(context.Context, int64, domain.AppSettings) (domain.AppSettings, error) {
+	return domain.AppSettings{}, errors.New("database down")
+}
+
+// With the settings unreadable the switch fails closed: signup stays hidden
+// even when the deployment default is on, and recovery keeps working.
+func TestAccountHTTP_UnreadableSwitchKeepsSignupClosed(t *testing.T) {
+	signup := &stubSignup{}
+	engine := accountEngineWithSwitch(t, signup, &stubRecovery{}, services.NewSettingsService(failingSettings{}, nil, true))
+	for _, tc := range []struct{ path, body string }{
+		{"/v1/auth/signup", signupJSON},
+		{"/v1/auth/verify-email", tokenJSON},
+		{"/v1/auth/resend-verification", emailJSON},
+	} {
+		w := doPet(engine, http.MethodPost, tc.path, tc.body, "application/json")
+		if w.Code != http.StatusNotFound || decodeProblem(t, w).Code != httpapi.CodeNotFound {
+			t.Fatalf("%s: code=%d body=%s", tc.path, w.Code, w.Body.String())
+		}
+	}
+	if signup.signups+signup.verifies+signup.resends != 0 {
+		t.Fatal("a closed signup route reached the service")
+	}
+	if w := doPet(engine, http.MethodGet, "/v1/public/config", "", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"signupEnabled":false`) {
+		t.Fatalf("config code=%d body=%s", w.Code, w.Body.String())
+	}
+	if w := doPet(engine, http.MethodPost, "/v1/auth/forgot-password", emailJSON, "application/json"); w.Code != http.StatusAccepted {
+		t.Fatalf("forgot code=%d", w.Code)
 	}
 }
 

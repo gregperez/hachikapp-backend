@@ -64,7 +64,7 @@ func TestValidateAppSettings(t *testing.T) {
 
 func TestSettingKeyAllowlist(t *testing.T) {
 	t.Parallel()
-	if !domain.IsAllowedSettingKey("displayName") || domain.IsAllowedSettingKey("jwtSecret") {
+	if !domain.IsAllowedSettingKey("displayName") || !domain.IsAllowedSettingKey("signupEnabled") || domain.IsAllowedSettingKey("jwtSecret") {
 		t.Fatal("allowlist")
 	}
 	if !domain.IsProtectedSettingKey("jwtSecret") || !domain.IsProtectedSettingKey("databaseUrl") || !domain.IsProtectedSettingKey("corsOrigins") {
@@ -84,5 +84,56 @@ func TestChangedSettingFields(t *testing.T) {
 	got := domain.ChangedSettingFields(before, after)
 	if len(got) != 2 || got[0] != "displayName" || got[1] != "defaultLocale" {
 		t.Fatalf("fields=%v", got)
+	}
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+func TestSignupOnFollowsStoredValueElseDefault(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		stored     *bool
+		envDefault bool
+		want       bool
+	}{
+		{nil, false, false},
+		{nil, true, true},
+		{boolPtr(true), false, true},
+		{boolPtr(false), true, false},
+	}
+	for _, tc := range cases {
+		s := domain.AppSettings{SignupEnabled: tc.stored}
+		if got := s.SignupOn(tc.envDefault); got != tc.want {
+			t.Fatalf("stored=%v default=%v got=%v want=%v", tc.stored, tc.envDefault, got, tc.want)
+		}
+	}
+}
+
+// signupEnabled is listed whenever the stored value changes, whatever the
+// deployment default: pinning it (NULL -> value) is a change too.
+func TestChangedSettingFieldsSignupUsesStoredValue(t *testing.T) {
+	t.Parallel()
+	with := func(v *bool) domain.AppSettings {
+		s := domain.DefaultAppSettings()
+		s.SignupEnabled = v
+		return s
+	}
+	cases := []struct {
+		name          string
+		before, after *bool
+		listed        bool
+	}{
+		{"null to true", nil, boolPtr(true), true},
+		{"null to false", nil, boolPtr(false), true},
+		{"true to false", boolPtr(true), boolPtr(false), true},
+		{"true to null", boolPtr(true), nil, true},
+		{"true kept", boolPtr(true), boolPtr(true), false},
+		{"null kept", nil, nil, false},
+	}
+	for _, tc := range cases {
+		got := domain.ChangedSettingFields(with(tc.before), with(tc.after))
+		if listed := len(got) == 1 && got[0] == "signupEnabled"; listed != tc.listed || (!tc.listed && len(got) != 0) {
+			t.Fatalf("%s: fields=%v", tc.name, got)
+		}
 	}
 }

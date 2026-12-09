@@ -33,7 +33,6 @@ type SignupService struct {
 	passwords domain.PasswordBlocklist
 	audit     ports.PrivilegeAuditor
 	baseURL   string
-	enabled   bool
 	now       func() time.Time
 }
 
@@ -43,8 +42,9 @@ var _ core.SignupUseCase = (*SignupService)(nil)
 // without a trailing slash; verification links are baseURL +
 // "/verificar/<token>". pepper keys the hashes the rate-limit keys are made
 // of (client IP, lower-cased email). passwords may be nil (length and context
-// rules only) and a nil audit discards events. With enabled false every
-// method answers core.ErrSignupDisabled.
+// rules only) and a nil audit discards events. The service does not decide
+// whether signup is open: the account controller asks the settings switch
+// (ports.SignupSwitch) on every request and is the only gate.
 func NewSignupService(
 	store ports.AccountTokenPort,
 	mailer ports.Mailer,
@@ -54,7 +54,6 @@ func NewSignupService(
 	audit ports.PrivilegeAuditor,
 	pepper []byte,
 	baseURL string,
-	enabled bool,
 	random io.Reader,
 ) *SignupService {
 	if audit == nil {
@@ -63,7 +62,7 @@ func NewSignupService(
 	return &SignupService{
 		accountFlow: newAccountFlow(limiter, pepper, random),
 		store:       store, mailer: mailer, hasher: hasher, passwords: passwords,
-		audit: audit, baseURL: baseURL, enabled: enabled,
+		audit: audit, baseURL: baseURL,
 		now: func() time.Time { return time.Now().UTC() },
 	}
 }
@@ -90,9 +89,6 @@ func (s *SignupService) WithClock(now func() time.Time) *SignupService {
 }
 
 func (s *SignupService) Signup(ctx context.Context, in SignupInput) error {
-	if !s.enabled {
-		return core.ErrSignupDisabled
-	}
 	if err := s.allowIP(ctx, ports.SignupIPLimit, in.IP); err != nil {
 		return err
 	}
@@ -198,9 +194,6 @@ func (s *SignupService) replacePending(ctx context.Context, in signupJob, userID
 }
 
 func (s *SignupService) VerifyEmail(ctx context.Context, token string) error {
-	if !s.enabled {
-		return core.ErrSignupDisabled
-	}
 	if !domain.ValidAccountTokenFormat(token) {
 		return domain.ErrAccountTokenInvalid
 	}
@@ -218,9 +211,6 @@ func (s *SignupService) VerifyEmail(ctx context.Context, token string) error {
 }
 
 func (s *SignupService) ResendVerification(ctx context.Context, email string) error {
-	if !s.enabled {
-		return core.ErrSignupDisabled
-	}
 	email = normalizeEmail(email)
 	if !validEmail(email) {
 		return nil
