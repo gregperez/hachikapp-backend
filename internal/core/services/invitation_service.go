@@ -24,6 +24,7 @@ type InvitationService struct {
 	mailer    ports.Mailer
 	hasher    authBasePorts.ValidationPort
 	passwords domain.PasswordBlocklist
+	policy    ports.PasswordPolicy
 	baseURL   string
 	random    io.Reader
 	now       func() time.Time
@@ -53,6 +54,14 @@ func NewInvitationService(
 		passwords: passwords, baseURL: baseURL, random: random,
 		now: func() time.Time { return time.Now().UTC() },
 	}
+}
+
+// WithPasswordPolicy sets where the minimum password length is read, on
+// every accepted invitation; nil (the default) uses
+// domain.DefaultMinPasswordRunes.
+func (s *InvitationService) WithPasswordPolicy(policy ports.PasswordPolicy) *InvitationService {
+	s.policy = policy
+	return s
 }
 
 // WithClock replaces the time source (tests).
@@ -132,7 +141,7 @@ func (s *InvitationService) Accept(ctx context.Context, token, password string) 
 	if err != nil {
 		return err
 	}
-	if err := domain.ValidatePasswordContext(ctx, password, s.passwords, inv.Name, inv.Email); err != nil {
+	if err := domain.ValidatePasswordMin(ctx, password, minPasswordRunes(ctx, s.policy), s.passwords, inv.Name, inv.Email); err != nil {
 		return err
 	}
 	passwordHash, err := s.hasher.HashPassword(password)

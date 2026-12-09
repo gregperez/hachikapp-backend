@@ -192,10 +192,15 @@ func (a *Application) wire(opts Options) error {
 	}
 	blocklist := passwordcheck.NewOffline(opts.Config.Auth.PasswordBlocklist)
 	accessStore := accessstore.New(a.DB)
-	userUseCase := services.NewUserService(users, validation, recorder, blocklist).WithAccess(accessStore)
+	// One settings service is the signup switch and the password policy of
+	// every password creation and change: each asks it per request, so an
+	// admin's change in Ajustes applies without a restart.
+	settingsUseCase := services.NewSettingsService(settingsStore, recorder, opts.Config.Signup.Enabled)
+	userUseCase := services.NewUserService(users, validation, recorder, blocklist).
+		WithAccess(accessStore).
+		WithPasswordPolicy(settingsUseCase)
 	sessionUseCase := services.NewSessionService(refreshStore)
 	auditUseCase := services.NewAuditService(auditStore)
-	settingsUseCase := services.NewSettingsService(settingsStore, recorder, opts.Config.Signup.Enabled)
 	petStore := petstore.New(a.DB)
 	photoStore := petstore.NewPhotoStore(a.DB)
 	petUseCase := services.NewPetService(petStore, photoStore).WithProfiles(accessStore)
@@ -219,7 +224,7 @@ func (a *Application) wire(opts Options) error {
 	invitationUseCase := services.NewInvitationService(
 		invitationStore, users, accessStore, a.Mailer, validation, blocklist,
 		opts.Config.Public.BaseURL, rand.Reader,
-	)
+	).WithPasswordPolicy(settingsUseCase)
 	accessUseCase := services.NewAccessService(accessStore, petStore, tagStore, users, recorder).
 		WithWalkerInviter(invitationUseCase).
 		WithInvitationRenewer(invitationUseCase)
@@ -260,13 +265,13 @@ func (a *Application) wire(opts Options) error {
 	signupUseCase := services.NewSignupService(
 		accountStore, a.Mailer, validation, blocklist, accountLimiter, recorder,
 		accountPepper, opts.Config.Public.BaseURL, rand.Reader,
-	).WithLogger(a.Logger).WithJobs(accountJobs)
+	).WithLogger(a.Logger).WithJobs(accountJobs).WithPasswordPolicy(settingsUseCase)
 	// Same hasher as authBase's login (validation), so the dummy hash the
 	// unverified-login check compares against has the same cost.
 	recoveryUseCase := services.NewPasswordRecoveryService(
 		accountStore, users, a.Mailer, validation, blocklist, accountLimiter, recorder,
 		accountPepper, opts.Config.Public.BaseURL, rand.Reader,
-	).WithLogger(a.Logger).WithJobs(accountJobs)
+	).WithLogger(a.Logger).WithJobs(accountJobs).WithPasswordPolicy(settingsUseCase)
 
 	limiter, err := ratelimit.NewMemory(ratelimit.Config{
 		Scopes: map[ports.LoginLimitScope]ratelimit.ScopeConfig{
@@ -361,6 +366,7 @@ func (a *Application) wire(opts Options) error {
 				Recovery:       recoveryUseCase,
 				SignupEnabled:  opts.Config.Signup.Enabled,
 				SignupSwitch:   settingsUseCase,
+				PasswordPolicy: settingsUseCase,
 				AccountLimiter: accountLimiter,
 				PublicBaseURL:  opts.Config.Public.BaseURL,
 				VisitorPepper:  []byte(opts.Config.Public.VisitorPepper),
@@ -530,6 +536,7 @@ type routeDeps struct {
 	Recovery       *services.PasswordRecoveryService
 	SignupEnabled  bool
 	SignupSwitch   ports.SignupSwitch
+	PasswordPolicy ports.PasswordPolicy
 	AccountLimiter ports.LoginLimiter
 	PublicBaseURL  string
 	VisitorPepper  []byte
@@ -571,7 +578,7 @@ func registerRoutes(r *gin.Engine, deps routeDeps) {
 	controller.NewInvitationController(deps.Invitations, deps.PublicLimiter, deps.OriginResolver, deps.VisitorPepper, r).RunController()
 	controller.NewSharedController(deps.Authz, deps.Shared, r).WithVaccines(deps.VetVaccines).RunController()
 	controller.NewAccountController(deps.Signup, deps.Recovery, deps.SignupSwitch, deps.AccountLimiter,
-		deps.OriginResolver, deps.VisitorPepper, r).RunController()
+		deps.OriginResolver, deps.VisitorPepper, r).WithPasswordPolicy(deps.PasswordPolicy).RunController()
 }
 
 // Account job queue: the signup and recovery answers must not take longer
@@ -683,6 +690,15 @@ func NewUserPersistence(
 		refreshstore.New(db),
 	)
 	return users, passwordcheck.NewOffline(authCfg.PasswordBlocklist), nil
+}
+
+// NewPasswordPolicy reads the minimum password length from the stored
+// settings for administrative tools (the first-admin bootstrap), the same
+// value the running application applies. Read errors fall back to
+// domain.DefaultMinPasswordRunes.
+func NewPasswordPolicy(db *database.PostgresPgx) ports.PasswordPolicy {
+	// The signup default does not bear on the password minimum.
+	return services.NewSettingsService(settingsstore.New(db), nil, false)
 }
 
 // dispatcherEnabled reports whether the notification dispatcher must run.

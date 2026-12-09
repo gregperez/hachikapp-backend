@@ -208,6 +208,19 @@ Así no hay aviso sin evento ni evento sin aviso.
   registro, incluso en una emergencia, hay que hacerlo desde Ajustes. La
   auditoría lista `signupEnabled` cada vez que cambia el valor guardado
   (también `NULL` → valor). Un error de lectura cierra el registro.
+- **Largo mínimo de contraseña** (`ports.PasswordPolicy`, implementado por
+  `SettingsService.MinLength`): la misma instancia de `SettingsService` se
+  inyecta (`WithPasswordPolicy`) en `SignupService`, `PasswordRecoveryService`,
+  `InvitationService`, `UserService` (crear usuario y cambiar contraseña),
+  `AdminBootstrap` (vía `bootstrap.NewPasswordPolicy` en
+  `cmd/bootstrap-admin`) y `AccountController` (`passwordMinLength` en
+  `GET /v1/public/config`). Cada uno lo consulta en cada petición y valida con
+  `domain.ValidatePasswordMin`, así que un cambio en Ajustes rige sin
+  reiniciar. `app_settings.password_min_length` `NULL` vale 8
+  (`domain.DefaultMinPasswordRunes`); el rango permitido es 8–64 y un valor
+  menor que 8 nunca se aplica. Un error de lectura o un servicio sin política
+  usa 8. Solo se valida al crear o cambiar una contraseña: el login no mira
+  el largo, así que subir el mínimo no deja fuera a nadie.
 - **Retención** (`TagRetentionPurger`): a los 30 días pone las coordenadas en
   `NULL` en `tag_scans` y en el `payload` de los avisos; a los 180 días borra
   escaneos, mensajes y avisos.

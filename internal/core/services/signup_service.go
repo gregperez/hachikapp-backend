@@ -31,6 +31,7 @@ type SignupService struct {
 	mailer    ports.Mailer
 	hasher    authBasePorts.ValidationPort
 	passwords domain.PasswordBlocklist
+	policy    ports.PasswordPolicy
 	audit     ports.PrivilegeAuditor
 	baseURL   string
 	now       func() time.Time
@@ -82,6 +83,13 @@ func (s *SignupService) WithJobs(jobs ports.BackgroundJobs) *SignupService {
 	return s
 }
 
+// WithPasswordPolicy sets where the minimum password length is read, on
+// every signup; nil (the default) uses domain.DefaultMinPasswordRunes.
+func (s *SignupService) WithPasswordPolicy(policy ports.PasswordPolicy) *SignupService {
+	s.policy = policy
+	return s
+}
+
 // WithClock replaces the time source (tests).
 func (s *SignupService) WithClock(now func() time.Time) *SignupService {
 	s.now = now
@@ -96,7 +104,7 @@ func (s *SignupService) Signup(ctx context.Context, in SignupInput) error {
 	if err != nil {
 		return err
 	}
-	if err := domain.ValidatePasswordContext(ctx, in.Password, s.passwords, in.Name, in.Email); err != nil {
+	if err := domain.ValidatePasswordMin(ctx, in.Password, minPasswordRunes(ctx, s.policy), s.passwords, in.Name, in.Email); err != nil {
 		return err
 	}
 	if allowed, err := s.allowEmail(ctx, ports.SignupEmailLimit, in.Email); err != nil || !allowed {

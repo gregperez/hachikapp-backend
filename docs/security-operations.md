@@ -210,8 +210,13 @@ Operators must choose a forensic retention window before production use.
 
 ## Password and authentication abuse policy
 
-New passwords contain 15–128 Unicode code points, may contain spaces, and have
-no character-class composition rule. The service also rejects contextual terms
+New passwords contain between N and 128 Unicode code points, may contain spaces,
+and have no character-class composition rule. N is the minimum an admin sets in
+Ajustes (8 to 64, read on every password creation or change; 8 while unset or
+when the settings cannot be read). The default of 8 is below the 15 that NIST SP
+800-63B recommends for single-factor passwords: deployments that rely on
+passwords alone should set at least 15. Raising N does not invalidate existing
+passwords; it applies the next time each one is set. The service also rejects contextual terms
 (such as the user's name or email components) and entries in an offline
 blocklist. `AUTH_PASSWORD_BLOCKLIST` replaces the built-in starter list with a
 comma-separated, deployment-owned list. Never send candidate passwords or

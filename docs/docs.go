@@ -3224,7 +3224,7 @@ const docTemplate = `{
         },
         "/v1/public/config": {
             "get": {
-                "description": "No login. Feature switches the web front end needs before login: signupEnabled tells whether public signup (\"Crear cuenta\") is offered right now (the Ajustes switch; never cached: Cache-Control no-store).",
+                "description": "No login. Settings the web front end needs before login, read on every request (never cached: Cache-Control no-store): signupEnabled tells whether public signup (\"Crear cuenta\") is offered right now (the Ajustes switch); passwordMinLength is the minimum password length in force (Ajustes, 8 to 64; 8 while unset or when the settings cannot be read), the same value the server applies to every new or changed password.",
                 "produces": [
                     "application/json"
                 ],
@@ -6216,7 +6216,7 @@ const docTemplate = `{
             }
         },
         "github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_account.SignupRequest": {
-            "description": "A new self-registered account. accountType is owner, vet or walker; a vet also gives professionalName and clinic. The password follows the current policy (at least 15 characters, not containing the name or email).",
+            "description": "A new self-registered account. accountType is owner, vet or walker; a vet also gives professionalName and clinic. The password follows the current policy (at least passwordMinLength characters from GET /v1/public/config, 8 to 64 as set in Ajustes; at most 128; not containing the name or email).",
             "type": "object",
             "required": [
                 "accountType",
@@ -7134,9 +7134,14 @@ const docTemplate = `{
             }
         },
         "github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_publicconfig.PublicConfigResponse": {
-            "description": "Public feature switches. signupEnabled tells whether \"Crear cuenta\" is offered.",
+            "description": "Public settings. signupEnabled tells whether \"Crear cuenta\" is offered; passwordMinLength is the minimum password length in force (8 to 64).",
             "type": "object",
             "properties": {
+                "passwordMinLength": {
+                    "description": "PasswordMinLength is the minimum length, in characters, of a new or\nchanged password right now (8 while no admin has saved one).",
+                    "type": "integer",
+                    "example": 8
+                },
                 "signupEnabled": {
                     "type": "boolean"
                 }

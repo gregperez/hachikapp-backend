@@ -4,6 +4,27 @@
 
 ### Added
 
+- Configurable minimum password length in Ajustes ("Largo mínimo de
+  contraseña"). Migration `000026` (nullable
+  `app_settings.password_min_length`, CHECK 8 to 64; `NULL` means the
+  default of 8). `GET/PUT /v1/settings` carry the effective integer
+  `passwordMinLength`; `PUT` without the key keeps the stored value. A value
+  outside 8 to 64, or not a JSON integer (`"12"`, `12.5`), is a 422, and so
+  is `"passwordMinLength": null`: unlike `"signupEnabled": null`, which is
+  treated as if the key were omitted, the minimum cannot be sent back to
+  unset. The settings audit lists `passwordMinLength` whenever the stored
+  value changes (names only).
+- Every place that creates or changes a password reads the minimum on each
+  request, so a change applies without a restart: signup, reset password,
+  accepting a walker invitation, an admin creating a user, changing one's
+  own password and the first-admin tool (`cmd/bootstrap-admin`). If the
+  settings cannot be read, the minimum is 8. The maximum stays 128
+  characters. Existing passwords are not checked again: a user whose
+  password is shorter than a raised minimum still logs in.
+- `GET /v1/public/config` also returns `passwordMinLength` (effective
+  integer, still `Cache-Control: no-store`), so the web front end shows the
+  same minimum the server applies.
+
 - Public signup switch in Ajustes. Migration `000025` (nullable
   `app_settings.signup_enabled`). `GET/PUT /v1/settings` carry the effective
   `signupEnabled`; `PUT` without the key keeps the stored value. The signup,
@@ -130,6 +151,14 @@
 
 ### Changed
 
+- **The default minimum password length drops from 15 to 8 characters.**
+  Until an admin saves a value in Ajustes, every new or changed password
+  needs only 8 characters (the rest of the policy is unchanged: at most 128,
+  not containing the name or email, not in the blocklist). To keep the old
+  policy after deploying, set "Largo mínimo de contraseña" to 15 in Ajustes.
+  `domain.MinPasswordRunes` (15) is gone: use `domain.ValidatePasswordMin`
+  with the live value, or `domain.ValidatePasswordContext`, which applies
+  `domain.DefaultMinPasswordRunes` (8).
 - **Production now requires a mailer**: `RESEND_API_KEY` (+ `RESEND_FROM`),
   or `SMTP_HOST` and `SMTP_FROM`, whatever `NOTIFICATIONS_ENABLED` and
   `SIGNUP_ENABLED` say (password recovery is always on). Without one the
@@ -172,8 +201,9 @@
   the same PostgreSQL transaction as the account mutation.
 - Added bounded, retention-aware expired-session cleanup prepared for lifecycle
   registration in plan 015.
-- New passwords use a length-first Unicode policy (15–128 code points), an
-  injected offline blocklist, and contextual-term rejection.
+- New passwords use a length-first Unicode policy (15–128 code points at the
+  time; the minimum is now set in Ajustes with a default of 8, see Changed),
+  an injected offline blocklist, and contextual-term rejection.
 - Login and refresh endpoints enforce bounded account, trusted-origin, and
   verified refresh-family quotas with RFC 9457 `429` responses.
 - New credential hashes use Argon2id through authBase v4.2; bcrypt remains
