@@ -833,3 +833,29 @@ func TestAccountTokenStore_PendingPasswordHashOnlyForPendingAccounts(t *testing.
 		}
 	}
 }
+
+// A refresh rotation inserts its new session row, which takes FOR KEY SHARE on
+// the user (foreign key) and then may wait for a session row the reset is
+// revoking. The reset's user lock must not conflict with that key-share lock,
+// or the two transactions deadlock.
+func TestAccountTokenStore_ResetPasswordDoesNotWaitForAKeyShareOnTheUser(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	id := resetReady(t, s, pool, "acct-reset-keyshare@example.test", "hash-reset-keyshare")
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM public.users WHERE id = $1::uuid FOR KEY SHARE`, id); err != nil {
+		t.Fatal(err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if _, err := s.ResetPassword(bounded, "hash-reset-keyshare", "$argon2id$new", now); err != nil {
+		t.Fatalf("ResetPassword while the user is key-share locked: %v", err)
+	}
+	if err := s.ClearPendingSignup(bounded, id); err != nil {
+		t.Fatalf("ClearPendingSignup while the user is key-share locked: %v", err)
+	}
+}

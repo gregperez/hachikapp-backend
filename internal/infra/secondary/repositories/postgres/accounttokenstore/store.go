@@ -351,9 +351,17 @@ VALUES ($1::uuid, $2, $3, $4)`, userID, string(purpose), tokenHash, expiresAt); 
 }
 
 // lockUser locks the user row; domain.ErrNotFound when there is none.
+//
+// FOR NO KEY UPDATE, not FOR UPDATE: these transactions never change the
+// user's key, and FOR UPDATE would also block the FOR KEY SHARE lock a
+// concurrent insert referencing the user takes (a refresh rotation inserting
+// its new session row). ResetPassword holds this lock and then revokes the
+// sessions, while a rotation holds a session row and then inserts, so with
+// FOR UPDATE the two deadlock. FOR NO KEY UPDATE still serializes these
+// transactions with each other and with deactivation (an UPDATE of users).
 func lockUser(ctx context.Context, tx database.Transaction, userID string) error {
 	var id string
-	err := tx.QueryRow(ctx, `SELECT id::text FROM public.users WHERE id = $1::uuid FOR UPDATE`, userID).Scan(&id)
+	err := tx.QueryRow(ctx, `SELECT id::text FROM public.users WHERE id = $1::uuid FOR NO KEY UPDATE`, userID).Scan(&id)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows), isInvalidID(err):
 		return domain.ErrNotFound
