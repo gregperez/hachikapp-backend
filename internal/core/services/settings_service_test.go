@@ -45,7 +45,7 @@ func TestSettingsServiceDefaultsAndUpdate(t *testing.T) {
 	t.Parallel()
 	store := &memSettings{current: domain.DefaultAppSettings()}
 	audit := &memSettingsAudit{}
-	svc := services.NewSettingsService(store, audit)
+	svc := services.NewSettingsService(store, audit, false)
 	got, err := svc.Get(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +75,7 @@ func TestSettingsServiceDefaultsAndUpdate(t *testing.T) {
 func TestSettingsServiceRejectsUnknownLocaleAndStaleVersion(t *testing.T) {
 	t.Parallel()
 	store := &memSettings{current: domain.DefaultAppSettings()}
-	svc := services.NewSettingsService(store, nil)
+	svc := services.NewSettingsService(store, nil, false)
 	_, err := svc.Update(context.Background(), "actor-1", domain.AppSettingsPatch{
 		Version: 1, DisplayName: "Acme", DefaultLocale: "fr",
 	})
@@ -100,7 +100,7 @@ func TestSettingsServiceSkipsNoopUpdate(t *testing.T) {
 	t.Parallel()
 	store := &memSettings{current: domain.DefaultAppSettings()}
 	audit := &memSettingsAudit{}
-	svc := services.NewSettingsService(store, audit)
+	svc := services.NewSettingsService(store, audit, false)
 	got, err := svc.Update(context.Background(), "actor-1", domain.AppSettingsPatch{
 		Version: 1, DisplayName: "Base Console", DefaultLocale: "es",
 	})
@@ -109,5 +109,132 @@ func TestSettingsServiceSkipsNoopUpdate(t *testing.T) {
 	}
 	if got.Version != 1 || len(audit.fields) != 0 {
 		t.Fatalf("noop wrote version=%d fields=%v", got.Version, audit.fields)
+	}
+}
+
+func signupPtr(v bool) *bool { return &v }
+
+func basePatch(version int64) domain.AppSettingsPatch {
+	return domain.AppSettingsPatch{Version: version, DisplayName: "Base Console", DefaultLocale: "es"}
+}
+
+func TestSettingsServicePatchWithoutSignupKeepsStoredValue(t *testing.T) {
+	t.Parallel()
+	for _, stored := range []*bool{nil, signupPtr(true), signupPtr(false)} {
+		current := domain.DefaultAppSettings()
+		current.SignupEnabled = stored
+		store := &memSettings{current: current}
+		svc := services.NewSettingsService(store, nil, true)
+		patch := basePatch(1)
+		patch.DisplayName = "Acme"
+		saved, err := svc.Update(context.Background(), "actor-1", patch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.DisplayName != "Acme" || !sameBoolPtr(store.current.SignupEnabled, stored) {
+			t.Fatalf("stored=%v saved=%+v kept=%v", stored, saved, store.current.SignupEnabled)
+		}
+	}
+}
+
+func sameBoolPtr(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func TestSettingsServicePinsSignupAndAuditsEffectiveChange(t *testing.T) {
+	t.Parallel()
+	store := &memSettings{current: domain.DefaultAppSettings()}
+	audit := &memSettingsAudit{}
+	svc := services.NewSettingsService(store, audit, false)
+	patch := basePatch(1)
+	patch.SignupEnabled = signupPtr(true)
+	saved, err := svc.Update(context.Background(), "actor-1", patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Version != 2 || saved.SignupEnabled == nil || !*saved.SignupEnabled {
+		t.Fatalf("saved=%+v", saved)
+	}
+	if len(audit.fields) != 1 || audit.fields[0] != "signupEnabled" {
+		t.Fatalf("audit=%v", audit.fields)
+	}
+}
+
+func TestSettingsServicePinsSignupEvenWhenEffectiveUnchanged(t *testing.T) {
+	t.Parallel()
+	store := &memSettings{current: domain.DefaultAppSettings()}
+	audit := &memSettingsAudit{}
+	svc := services.NewSettingsService(store, audit, true)
+	patch := basePatch(1)
+	patch.SignupEnabled = signupPtr(true)
+	if _, err := svc.Update(context.Background(), "actor-1", patch); err != nil {
+		t.Fatal(err)
+	}
+	if store.current.SignupEnabled == nil || !*store.current.SignupEnabled {
+		t.Fatalf("value must be pinned: %v", store.current.SignupEnabled)
+	}
+	if len(audit.fields) != 0 {
+		t.Fatalf("effective value did not change, audit=%v", audit.fields)
+	}
+}
+
+func TestSettingsServiceStaleVersionDoesNotFlipSignup(t *testing.T) {
+	t.Parallel()
+	current := domain.DefaultAppSettings()
+	current.SignupEnabled = signupPtr(false)
+	store := &memSettings{current: current}
+	svc := services.NewSettingsService(store, nil, false)
+	patch := basePatch(7)
+	patch.SignupEnabled = signupPtr(true)
+	_, err := svc.Update(context.Background(), "actor-1", patch)
+	if !errors.Is(err, domain.ErrStaleVersion) {
+		t.Fatalf("err=%v", err)
+	}
+	if store.current.SignupEnabled == nil || *store.current.SignupEnabled {
+		t.Fatalf("stale update flipped signup: %v", store.current.SignupEnabled)
+	}
+}
+
+func TestSettingsServiceSignupEnabledStoredWinsElseDefault(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		stored     *bool
+		envDefault bool
+		want       bool
+	}{
+		{nil, false, false},
+		{nil, true, true},
+		{signupPtr(true), false, true},
+		{signupPtr(false), true, false},
+	}
+	for _, tc := range cases {
+		current := domain.DefaultAppSettings()
+		current.SignupEnabled = tc.stored
+		svc := services.NewSettingsService(&memSettings{current: current}, nil, tc.envDefault)
+		if got := svc.SignupEnabled(context.Background()); got != tc.want {
+			t.Fatalf("stored=%v default=%v got=%v", tc.stored, tc.envDefault, got)
+		}
+	}
+}
+
+func TestSettingsServiceSignupEnabledFailsClosed(t *testing.T) {
+	t.Parallel()
+	svc := services.NewSettingsService(&memSettings{err: errors.New("db down")}, nil, true)
+	if svc.SignupEnabled(context.Background()) {
+		t.Fatal("read failure must close signup")
+	}
+	if services.NewSettingsService(nil, nil, true).SignupEnabled(context.Background()) {
+		t.Fatal("missing store must close signup")
+	}
+}
+
+func TestSettingsServiceSignupEnabledMissingRowFollowsDefault(t *testing.T) {
+	t.Parallel()
+	svc := services.NewSettingsService(&memSettings{err: domain.ErrNotFound}, nil, true)
+	if !svc.SignupEnabled(context.Background()) {
+		t.Fatal("missing row means defaults, which follow the env default")
 	}
 }

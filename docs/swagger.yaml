@@ -997,6 +997,9 @@ definitions:
         type: string
       logoUrl:
         type: string
+      signupEnabled:
+        description: SignupEnabled is the effective public-signup switch.
+        type: boolean
       updatedAt:
         type: string
       updatedBy:
@@ -1013,6 +1016,10 @@ definitions:
         type: string
       logoUrl:
         type: string
+      signupEnabled:
+        description: SignupEnabled opens or closes public signup. Omit it to keep
+          the current value.
+        type: boolean
       version:
         type: integer
     type: object
@@ -4158,8 +4165,9 @@ paths:
     put:
       consumes:
       - application/json
-      description: Allowlisted branding fields with optimistic version. Unknown or
-        protected keys return 422. Requires SETTINGS.update.
+      description: Allowlisted branding fields and the public signup switch (signupEnabled;
+        omit it to keep the current value) with optimistic version. Unknown or protected
+        keys return 422. Requires SETTINGS.update.
       parameters:
       - description: Expected version as a quoted ETag
         in: header

@@ -64,7 +64,7 @@ func TestValidateAppSettings(t *testing.T) {
 
 func TestSettingKeyAllowlist(t *testing.T) {
 	t.Parallel()
-	if !domain.IsAllowedSettingKey("displayName") || domain.IsAllowedSettingKey("jwtSecret") {
+	if !domain.IsAllowedSettingKey("displayName") || !domain.IsAllowedSettingKey("signupEnabled") || domain.IsAllowedSettingKey("jwtSecret") {
 		t.Fatal("allowlist")
 	}
 	if !domain.IsProtectedSettingKey("jwtSecret") || !domain.IsProtectedSettingKey("databaseUrl") || !domain.IsProtectedSettingKey("corsOrigins") {
@@ -81,8 +81,43 @@ func TestChangedSettingFields(t *testing.T) {
 	after := before
 	after.DisplayName = "Acme"
 	after.DefaultLocale = "en"
-	got := domain.ChangedSettingFields(before, after)
+	got := domain.ChangedSettingFields(before, after, false)
 	if len(got) != 2 || got[0] != "displayName" || got[1] != "defaultLocale" {
 		t.Fatalf("fields=%v", got)
+	}
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+func TestSignupOnFollowsStoredValueElseDefault(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		stored     *bool
+		envDefault bool
+		want       bool
+	}{
+		{nil, false, false},
+		{nil, true, true},
+		{boolPtr(true), false, true},
+		{boolPtr(false), true, false},
+	}
+	for _, tc := range cases {
+		s := domain.AppSettings{SignupEnabled: tc.stored}
+		if got := s.SignupOn(tc.envDefault); got != tc.want {
+			t.Fatalf("stored=%v default=%v got=%v want=%v", tc.stored, tc.envDefault, got, tc.want)
+		}
+	}
+}
+
+func TestChangedSettingFieldsSignupUsesEffectiveValue(t *testing.T) {
+	t.Parallel()
+	before := domain.DefaultAppSettings()
+	pinnedSame := before
+	pinnedSame.SignupEnabled = boolPtr(true)
+	if got := domain.ChangedSettingFields(before, pinnedSame, true); len(got) != 0 {
+		t.Fatalf("pinning the effective value is not a change: %v", got)
+	}
+	if got := domain.ChangedSettingFields(before, pinnedSame, false); len(got) != 1 || got[0] != "signupEnabled" {
+		t.Fatalf("effective flip must be listed: %v", got)
 	}
 }

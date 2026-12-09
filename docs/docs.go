@@ -4024,7 +4024,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Allowlisted branding fields with optimistic version. Unknown or protected keys return 422. Requires SETTINGS.update.",
+                "description": "Allowlisted branding fields and the public signup switch (signupEnabled; omit it to keep the current value) with optimistic version. Unknown or protected keys return 422. Requires SETTINGS.update.",
                 "consumes": [
                     "application/json"
                 ],
@@ -7329,6 +7329,10 @@ const docTemplate = `{
                 "logoUrl": {
                     "type": "string"
                 },
+                "signupEnabled": {
+                    "description": "SignupEnabled is the effective public-signup switch.",
+                    "type": "boolean"
+                },
                 "updatedAt": {
                     "type": "string"
                 },
@@ -7352,6 +7356,10 @@ const docTemplate = `{
                 },
                 "logoUrl": {
                     "type": "string"
+                },
+                "signupEnabled": {
+                    "description": "SignupEnabled opens or closes public signup. Omit it to keep the current value.",
+                    "type": "boolean"
                 },
                 "version": {
                     "type": "integer"

@@ -21,9 +21,21 @@ type AppSettings struct {
 	DisplayName   string
 	LogoURL       string
 	DefaultLocale string
+	// SignupEnabled is the stored public-signup switch; nil follows the
+	// deployment default (SIGNUP_ENABLED). Read it through SignupOn.
+	SignupEnabled *bool
 	Version       int64
 	UpdatedAt     time.Time
 	UpdatedBy     string
+}
+
+// SignupOn reports whether public signup is open: the stored value when an
+// admin has saved one, otherwise envDefault.
+func (s AppSettings) SignupOn(envDefault bool) bool {
+	if s.SignupEnabled != nil {
+		return *s.SignupEnabled
+	}
+	return envDefault
 }
 
 // PublicAppSettings is the unauthenticated branding subset.
@@ -39,6 +51,8 @@ type AppSettingsPatch struct {
 	DisplayName   string
 	LogoURL       string
 	DefaultLocale string
+	// SignupEnabled nil keeps the current stored value.
+	SignupEnabled *bool
 }
 
 var allowedLocales = map[string]struct{}{
@@ -53,6 +67,7 @@ var allowedSettingKeys = map[string]struct{}{
 	"displayName":   {},
 	"logoUrl":       {},
 	"defaultLocale": {},
+	"signupEnabled": {},
 }
 
 var protectedSettingKeys = map[string]struct{}{
@@ -184,8 +199,9 @@ func ValidateLogoURL(raw string) error {
 }
 
 // ChangedSettingFields returns allowlisted field names whose values differ.
-func ChangedSettingFields(before, after AppSettings) []string {
-	fields := make([]string, 0, 3)
+// signupEnabled is compared by effective value, resolved with signupDefault.
+func ChangedSettingFields(before, after AppSettings, signupDefault bool) []string {
+	fields := make([]string, 0, 4)
 	if before.DisplayName != after.DisplayName {
 		fields = append(fields, "displayName")
 	}
@@ -194,6 +210,9 @@ func ChangedSettingFields(before, after AppSettings) []string {
 	}
 	if before.DefaultLocale != after.DefaultLocale {
 		fields = append(fields, "defaultLocale")
+	}
+	if before.SignupOn(signupDefault) != after.SignupOn(signupDefault) {
+		fields = append(fields, "signupEnabled")
 	}
 	return fields
 }
