@@ -79,22 +79,18 @@ func (s *SettingsService) Update(ctx context.Context, actorID string, patch doma
 	if err := domain.ValidateAppSettings(next); err != nil {
 		return domain.AppSettings{}, err
 	}
-	storedSignupChanged := false
 	if patch.SignupEnabled != nil {
 		value := *patch.SignupEnabled
 		next.SignupEnabled = &value
-		storedSignupChanged = current.SignupEnabled == nil || *current.SignupEnabled != value
 	}
-	fields := domain.ChangedSettingFields(current, next, s.signupDefault)
-	if len(fields) == 0 && !storedSignupChanged {
+	fields := domain.ChangedSettingFields(current, next)
+	if len(fields) == 0 {
 		return current, nil
 	}
 	saved, err := s.store.Update(ctx, patch.Version, next)
 	if err != nil {
 		return domain.AppSettings{}, err
 	}
-	if len(fields) > 0 {
-		s.audit.SettingsChange(ctx, actorID, fields)
-	}
+	s.audit.SettingsChange(ctx, actorID, fields)
 	return domain.NormalizeAppSettings(saved), nil
 }

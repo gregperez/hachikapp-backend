@@ -3224,7 +3224,7 @@ const docTemplate = `{
         },
         "/v1/public/config": {
             "get": {
-                "description": "No login. Feature switches the web front end needs before login: signupEnabled tells whether public signup (\"Crear cuenta\") is offered.",
+                "description": "No login. Feature switches the web front end needs before login: signupEnabled tells whether public signup (\"Crear cuenta\") is offered right now (the Ajustes switch; never cached: Cache-Control no-store).",
                 "produces": [
                     "application/json"
                 ],

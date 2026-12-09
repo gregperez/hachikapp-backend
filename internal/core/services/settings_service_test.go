@@ -163,21 +163,48 @@ func TestSettingsServicePinsSignupAndAuditsEffectiveChange(t *testing.T) {
 	}
 }
 
-func TestSettingsServicePinsSignupEvenWhenEffectiveUnchanged(t *testing.T) {
+// Saving the switch from Ajustes pins it in the database even when it
+// equals the deployment default; that is audited, since from then on the
+// environment variable no longer decides.
+func TestSettingsServicePinsSignupAndAuditsStoredChange(t *testing.T) {
 	t.Parallel()
 	store := &memSettings{current: domain.DefaultAppSettings()}
 	audit := &memSettingsAudit{}
 	svc := services.NewSettingsService(store, audit, true)
 	patch := basePatch(1)
 	patch.SignupEnabled = signupPtr(true)
+	saved, err := svc.Update(context.Background(), "actor-1", patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Version != 2 || store.current.SignupEnabled == nil || !*store.current.SignupEnabled {
+		t.Fatalf("value must be pinned: saved=%+v stored=%v", saved, store.current.SignupEnabled)
+	}
+	if len(audit.fields) != 1 || audit.fields[0] != "signupEnabled" {
+		t.Fatalf("stored value changed, audit=%v", audit.fields)
+	}
+
+	// true -> false is audited too.
+	audit.fields = nil
+	patch = basePatch(2)
+	patch.SignupEnabled = signupPtr(false)
 	if _, err := svc.Update(context.Background(), "actor-1", patch); err != nil {
 		t.Fatal(err)
 	}
-	if store.current.SignupEnabled == nil || !*store.current.SignupEnabled {
-		t.Fatalf("value must be pinned: %v", store.current.SignupEnabled)
+	if len(audit.fields) != 1 || audit.fields[0] != "signupEnabled" {
+		t.Fatalf("true -> false audit=%v", audit.fields)
 	}
-	if len(audit.fields) != 0 {
-		t.Fatalf("effective value did not change, audit=%v", audit.fields)
+
+	// Sending the stored value again changes nothing: no version, no audit.
+	audit.fields = nil
+	patch = basePatch(3)
+	patch.SignupEnabled = signupPtr(false)
+	again, err := svc.Update(context.Background(), "actor-1", patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Version != 3 || store.current.Version != 3 || audit.fields != nil {
+		t.Fatalf("same value: version=%d stored=%d audit=%v", again.Version, store.current.Version, audit.fields)
 	}
 }
 

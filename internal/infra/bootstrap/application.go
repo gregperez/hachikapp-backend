@@ -253,13 +253,13 @@ func (a *Application) wire(opts Options) error {
 	}
 	accountPepper := []byte(opts.Config.Public.VisitorPepper)
 	// The account work after the state lookup (link, audit, email) runs in
-	// accountJobs, which sends through the configured mailer. The service is
-	// built enabled: whether signup is open is the settings switch, which the
-	// account controller asks on every request (SIGNUP_ENABLED is only its
-	// default), so an admin's change applies without a restart.
+	// accountJobs, which sends through the configured mailer. Whether signup
+	// is open is the settings switch, which the account controller asks on
+	// every request (SIGNUP_ENABLED is only its default), so an admin's change
+	// applies without a restart.
 	signupUseCase := services.NewSignupService(
 		accountStore, a.Mailer, validation, blocklist, accountLimiter, recorder,
-		accountPepper, opts.Config.Public.BaseURL, true, rand.Reader,
+		accountPepper, opts.Config.Public.BaseURL, rand.Reader,
 	).WithLogger(a.Logger).WithJobs(accountJobs)
 	// Same hasher as authBase's login (validation), so the dummy hash the
 	// unverified-login check compares against has the same cost.

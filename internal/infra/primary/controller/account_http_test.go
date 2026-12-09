@@ -19,8 +19,8 @@ import (
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/ratelimit"
 )
 
-// stubSignup records calls and answers err (or ErrSignupDisabled when the
-// fixture says signup is off, like the real service).
+// stubSignup records calls and answers err. Whether signup is open is the
+// controller's switch, not the stub's.
 type stubSignup struct {
 	err                        error
 	signups, verifies, resends int
@@ -273,7 +273,7 @@ func TestAccountHTTP_SignupDisabledHidesSignupButNotRecovery(t *testing.T) {
 	if w := doPet(engine, http.MethodPost, "/v1/auth/reset-password", resetJSON, "application/json"); w.Code != http.StatusNoContent {
 		t.Fatalf("reset code=%d", w.Code)
 	}
-	// The service's own answer when it is off maps to the same 404.
+	// ErrSignupDisabled maps to the same 404 wherever it comes from.
 	w := doPet(accountEngine(t, &stubSignup{err: core.ErrSignupDisabled}, recovery, true), http.MethodPost, "/v1/auth/signup", signupJSON, "application/json")
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("service disabled code=%d", w.Code)
@@ -346,6 +346,10 @@ func TestAccountHTTP_PublicConfig(t *testing.T) {
 		}
 		if w.Code != http.StatusOK || env.Status != http.StatusOK || env.Data.SignupEnabled == nil || *env.Data.SignupEnabled != enabled {
 			t.Fatalf("enabled=%v code=%d body=%s", enabled, w.Code, w.Body.String())
+		}
+		// The switch can change at any moment: no cache may keep an old answer.
+		if got := w.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("Cache-Control=%q, want no-store", got)
 		}
 	}
 }

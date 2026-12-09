@@ -198,9 +198,11 @@ func ValidateLogoURL(raw string) error {
 	return nil
 }
 
-// ChangedSettingFields returns allowlisted field names whose values differ.
-// signupEnabled is compared by effective value, resolved with signupDefault.
-func ChangedSettingFields(before, after AppSettings, signupDefault bool) []string {
+// ChangedSettingFields returns allowlisted field names whose stored values
+// differ. signupEnabled is compared as stored, so pinning it (NULL -> a value
+// equal to the deployment default) is listed: from then on the database, not
+// SIGNUP_ENABLED, decides.
+func ChangedSettingFields(before, after AppSettings) []string {
 	fields := make([]string, 0, 4)
 	if before.DisplayName != after.DisplayName {
 		fields = append(fields, "displayName")
@@ -211,10 +213,17 @@ func ChangedSettingFields(before, after AppSettings, signupDefault bool) []strin
 	if before.DefaultLocale != after.DefaultLocale {
 		fields = append(fields, "defaultLocale")
 	}
-	if before.SignupOn(signupDefault) != after.SignupOn(signupDefault) {
+	if !sameStoredBool(before.SignupEnabled, after.SignupEnabled) {
 		fields = append(fields, "signupEnabled")
 	}
 	return fields
+}
+
+func sameStoredBool(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 func compactSettingText(value string) string {

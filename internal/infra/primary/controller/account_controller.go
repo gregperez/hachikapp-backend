@@ -106,13 +106,15 @@ func writeAccountAccepted(c *gin.Context) {
 
 // PublicConfig godoc
 // @Summary Get the public configuration
-// @Description No login. Feature switches the web front end needs before login: signupEnabled tells whether public signup ("Crear cuenta") is offered.
+// @Description No login. Feature switches the web front end needs before login: signupEnabled tells whether public signup ("Crear cuenta") is offered right now (the Ajustes switch; never cached: Cache-Control no-store).
 // @Tags Public
 // @Produce json
 // @Success 200 {object} dto.ResponseDto{data=publicconfig.PublicConfigResponse}
 // @Router /v1/public/config [get]
 func (ac *AccountController) PublicConfig() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// An admin can flip the switch at any moment: never cache the answer.
+		c.Header("Cache-Control", "no-store")
 		c.JSON(http.StatusOK, dto.ResponseDto{
 			Status:  http.StatusOK,
 			Message: "Ok",

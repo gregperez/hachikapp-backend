@@ -9,8 +9,9 @@ import (
 )
 
 var (
-	// ErrSignupDisabled is returned by every SignupUseCase method while public
-	// self-registration is turned off (maps to HTTP 404).
+	// ErrSignupDisabled answers the signup routes while public
+	// self-registration is turned off (maps to HTTP 404). The account
+	// controller returns it from the settings switch; the use case does not.
 	ErrSignupDisabled = errors.New("public signup is disabled")
 	// ErrTooManyRequests is returned when a per-IP quota is exceeded (maps to
 	// HTTP 429). The returned error is a *RateLimitedError.
@@ -43,8 +44,7 @@ type SignupUseCase interface {
 	// email that already has an account gets an "account exists" notice (or a
 	// new verification link while pending); an inactive account that is not
 	// pending gets nothing. Only invalid input (domain.ErrInvalidProfile,
-	// domain.ErrWeakPassword), ErrTooManyRequests (per IP) and
-	// ErrSignupDisabled are reported.
+	// domain.ErrWeakPassword) and ErrTooManyRequests (per IP) are reported.
 	Signup(ctx context.Context, in SignupInput) error
 	// VerifyEmail activates the pending account of a verification token. Any
 	// unusable token answers domain.ErrAccountTokenInvalid.

@@ -81,7 +81,7 @@ func TestChangedSettingFields(t *testing.T) {
 	after := before
 	after.DisplayName = "Acme"
 	after.DefaultLocale = "en"
-	got := domain.ChangedSettingFields(before, after, false)
+	got := domain.ChangedSettingFields(before, after)
 	if len(got) != 2 || got[0] != "displayName" || got[1] != "defaultLocale" {
 		t.Fatalf("fields=%v", got)
 	}
@@ -109,15 +109,31 @@ func TestSignupOnFollowsStoredValueElseDefault(t *testing.T) {
 	}
 }
 
-func TestChangedSettingFieldsSignupUsesEffectiveValue(t *testing.T) {
+// signupEnabled is listed whenever the stored value changes, whatever the
+// deployment default: pinning it (NULL -> value) is a change too.
+func TestChangedSettingFieldsSignupUsesStoredValue(t *testing.T) {
 	t.Parallel()
-	before := domain.DefaultAppSettings()
-	pinnedSame := before
-	pinnedSame.SignupEnabled = boolPtr(true)
-	if got := domain.ChangedSettingFields(before, pinnedSame, true); len(got) != 0 {
-		t.Fatalf("pinning the effective value is not a change: %v", got)
+	with := func(v *bool) domain.AppSettings {
+		s := domain.DefaultAppSettings()
+		s.SignupEnabled = v
+		return s
 	}
-	if got := domain.ChangedSettingFields(before, pinnedSame, false); len(got) != 1 || got[0] != "signupEnabled" {
-		t.Fatalf("effective flip must be listed: %v", got)
+	cases := []struct {
+		name          string
+		before, after *bool
+		listed        bool
+	}{
+		{"null to true", nil, boolPtr(true), true},
+		{"null to false", nil, boolPtr(false), true},
+		{"true to false", boolPtr(true), boolPtr(false), true},
+		{"true to null", boolPtr(true), nil, true},
+		{"true kept", boolPtr(true), boolPtr(true), false},
+		{"null kept", nil, nil, false},
+	}
+	for _, tc := range cases {
+		got := domain.ChangedSettingFields(with(tc.before), with(tc.after))
+		if listed := len(got) == 1 && got[0] == "signupEnabled"; listed != tc.listed || (!tc.listed && len(got) != 0) {
+			t.Fatalf("%s: fields=%v", tc.name, got)
+		}
 	}
 }

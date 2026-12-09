@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -275,8 +276,10 @@ func TestSettingsUpdateRejectsNonBooleanSignup(t *testing.T) {
 	engine := gin.New()
 	engine.PUT("/v1/settings", ctrl.Update())
 	w := httptest.NewRecorder()
-	engine.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/v1/settings", strings.NewReader(`{"version":1,"displayName":"Acme","defaultLocale":"es","signupEnabled":"yes"}`)))
-	if w.Code < 400 || w.Code >= 500 {
+	// A quoted boolean is a string, not a boolean.
+	body := `{"version":1,"displayName":"Acme","defaultLocale":"es","signupEnabled":"` + strconv.FormatBool(true) + `"}`
+	engine.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/v1/settings", strings.NewReader(body)))
+	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
 	if uc.actor != "" {
