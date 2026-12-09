@@ -14,6 +14,14 @@ const (
 	DefaultLocale        = "es"
 	MaxDisplayNameLength = 80
 	MaxLogoURLLength     = 2048
+
+	// DefaultMinPasswordRunes is the minimum password length while no admin
+	// has saved one in Ajustes.
+	DefaultMinPasswordRunes = 8
+	// MinPasswordRunesFloor and MinPasswordRunesCeiling bound the configurable
+	// minimum password length (inclusive).
+	MinPasswordRunesFloor   = 8
+	MinPasswordRunesCeiling = 64
 )
 
 // AppSettings is the singleton typed application configuration.
@@ -24,9 +32,12 @@ type AppSettings struct {
 	// SignupEnabled is the stored public-signup switch; nil follows the
 	// deployment default (SIGNUP_ENABLED). Read it through SignupOn.
 	SignupEnabled *bool
-	Version       int64
-	UpdatedAt     time.Time
-	UpdatedBy     string
+	// PasswordMinLength is the stored minimum password length in runes; nil
+	// uses DefaultMinPasswordRunes. Read it through PasswordMinOn.
+	PasswordMinLength *int
+	Version           int64
+	UpdatedAt         time.Time
+	UpdatedBy         string
 }
 
 // SignupOn reports whether public signup is open: the stored value when an
@@ -36,6 +47,15 @@ func (s AppSettings) SignupOn(envDefault bool) bool {
 		return *s.SignupEnabled
 	}
 	return envDefault
+}
+
+// PasswordMinOn returns the minimum password length in force: the stored
+// value when an admin has saved one, otherwise DefaultMinPasswordRunes.
+func (s AppSettings) PasswordMinOn() int {
+	if s.PasswordMinLength != nil {
+		return *s.PasswordMinLength
+	}
+	return DefaultMinPasswordRunes
 }
 
 // PublicAppSettings is the unauthenticated branding subset.
@@ -53,6 +73,8 @@ type AppSettingsPatch struct {
 	DefaultLocale string
 	// SignupEnabled nil keeps the current stored value.
 	SignupEnabled *bool
+	// PasswordMinLength nil keeps the current stored value.
+	PasswordMinLength *int
 }
 
 var allowedLocales = map[string]struct{}{
@@ -68,6 +90,9 @@ var allowedSettingKeys = map[string]struct{}{
 	"logoUrl":       {},
 	"defaultLocale": {},
 	"signupEnabled": {},
+	// passwordMinLength contains "password", so it would match the protected
+	// needles; the allowlist is checked first.
+	"passwordMinLength": {},
 }
 
 var protectedSettingKeys = map[string]struct{}{
@@ -151,7 +176,8 @@ func NormalizeAppSettings(settings AppSettings) AppSettings {
 	return settings
 }
 
-// ValidateAppSettings checks display name, logo URL, and locale.
+// ValidateAppSettings checks display name, logo URL, locale and, when
+// stored, the minimum password length.
 func ValidateAppSettings(settings AppSettings) error {
 	name := compactSettingText(settings.DisplayName)
 	if name == "" {
@@ -166,6 +192,9 @@ func ValidateAppSettings(settings AppSettings) error {
 	locale := strings.TrimSpace(settings.DefaultLocale)
 	if !KnownLocale(locale) {
 		return fmt.Errorf("%w: defaultLocale is not supported", ErrInvalidSettings)
+	}
+	if minLen := settings.PasswordMinLength; minLen != nil && (*minLen < MinPasswordRunesFloor || *minLen > MinPasswordRunesCeiling) {
+		return fmt.Errorf("%w: passwordMinLength must be between %d and %d", ErrInvalidSettings, MinPasswordRunesFloor, MinPasswordRunesCeiling)
 	}
 	return nil
 }
@@ -201,9 +230,9 @@ func ValidateLogoURL(raw string) error {
 // ChangedSettingFields returns allowlisted field names whose stored values
 // differ. signupEnabled is compared as stored, so pinning it (NULL -> a value
 // equal to the deployment default) is listed: from then on the database, not
-// SIGNUP_ENABLED, decides.
+// SIGNUP_ENABLED, decides. passwordMinLength follows the same stored rule.
 func ChangedSettingFields(before, after AppSettings) []string {
-	fields := make([]string, 0, 4)
+	fields := make([]string, 0, 5)
 	if before.DisplayName != after.DisplayName {
 		fields = append(fields, "displayName")
 	}
@@ -216,10 +245,20 @@ func ChangedSettingFields(before, after AppSettings) []string {
 	if !sameStoredBool(before.SignupEnabled, after.SignupEnabled) {
 		fields = append(fields, "signupEnabled")
 	}
+	if !sameStoredInt(before.PasswordMinLength, after.PasswordMinLength) {
+		fields = append(fields, "passwordMinLength")
+	}
 	return fields
 }
 
 func sameStoredBool(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func sameStoredInt(a, b *int) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}

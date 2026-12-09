@@ -27,6 +27,7 @@ type PasswordRecoveryService struct {
 	mailer    ports.Mailer
 	hasher    authBasePorts.ValidationPort
 	passwords domain.PasswordBlocklist
+	policy    ports.PasswordPolicy
 	audit     ports.PrivilegeAuditor
 	baseURL   string
 	now       func() time.Time
@@ -90,6 +91,13 @@ func (s *PasswordRecoveryService) WithLogger(logger *slog.Logger) *PasswordRecov
 // nil (the default) runs it inline.
 func (s *PasswordRecoveryService) WithJobs(jobs ports.BackgroundJobs) *PasswordRecoveryService {
 	s.setJobs(jobs)
+	return s
+}
+
+// WithPasswordPolicy sets where the minimum password length is read, on
+// every reset; nil (the default) uses domain.DefaultMinPasswordRunes.
+func (s *PasswordRecoveryService) WithPasswordPolicy(policy ports.PasswordPolicy) *PasswordRecoveryService {
+	s.policy = policy
 	return s
 }
 
@@ -164,7 +172,7 @@ func (s *PasswordRecoveryService) Reset(ctx context.Context, token, newPassword 
 	if !user.GetActive() {
 		return domain.ErrAccountTokenInvalid
 	}
-	if err := domain.ValidatePasswordContext(ctx, newPassword, s.passwords, user.GetName(), user.GetEmail()); err != nil {
+	if err := domain.ValidatePasswordMin(ctx, newPassword, minPasswordRunes(ctx, s.policy), s.passwords, user.GetName(), user.GetEmail()); err != nil {
 		return err
 	}
 	passwordHash, err := s.hasher.HashPassword(newPassword)

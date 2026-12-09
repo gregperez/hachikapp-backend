@@ -173,8 +173,15 @@ func TestLoadAuthenticationSecuritySettings(t *testing.T) {
 		cfg.Auth.RateLimitMaxEntries != 500 {
 		t.Fatalf("auth limits=%+v", cfg.Auth)
 	}
-	if len(cfg.Auth.PasswordBlocklist) != 2 || len(cfg.Auth.TrustedProxyCIDRs) != 2 {
+	if len(cfg.Auth.TrustedProxyCIDRs) != 2 {
 		t.Fatalf("auth lists=%+v", cfg.Auth)
+	}
+	// AUTH_PASSWORD_BLOCKLIST extends the built-in list, it does not replace it.
+	builtIn := appconfig.Defaults().Auth.PasswordBlocklist
+	got := cfg.Auth.PasswordBlocklist
+	if len(got) != len(builtIn)+2 || got[0] != builtIn[0] ||
+		got[len(got)-2] != "first blocked phrase" || got[len(got)-1] != "second blocked phrase" {
+		t.Fatalf("blocklist has %d entries (built-in %d), tail=%q", len(got), len(builtIn), got[len(got)-2:])
 	}
 }
 

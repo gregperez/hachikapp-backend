@@ -116,7 +116,7 @@ func (sc *SettingsController) Get() gin.HandlerFunc {
 
 // Update godoc
 // @Summary Update application settings
-// @Description Allowlisted branding fields and the public signup switch (signupEnabled; omit it to keep the current value) with optimistic version. Unknown or protected keys return 422. Requires SETTINGS.update.
+// @Description Allowlisted branding fields, the public signup switch (signupEnabled) and the minimum password length (passwordMinLength, integer 8-64) with optimistic version. Omit signupEnabled or passwordMinLength to keep the current value. Unknown or protected keys, or an out-of-range or non-integer passwordMinLength, return 422. Requires SETTINGS.update.
 // @Tags Settings
 // @Security BearerAuth
 // @Accept json
@@ -192,17 +192,35 @@ func decodeSettingsPatch(c *gin.Context) (domain.AppSettingsPatch, error) {
 	if len(fields) > 0 {
 		return domain.AppSettingsPatch{}, &httpapi.ValidationError{Fields: fields}
 	}
+	if value, ok := keys["passwordMinLength"]; ok {
+		if err := checkPasswordMinLengthJSON(value); err != nil {
+			return domain.AppSettingsPatch{}, err
+		}
+	}
 	var req settingsdto.UpdateSettingsRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return domain.AppSettingsPatch{}, httpapi.ErrInvalidJSON
 	}
 	return domain.AppSettingsPatch{
-		Version:       req.Version,
-		DisplayName:   req.DisplayName,
-		LogoURL:       req.LogoURL,
-		DefaultLocale: req.DefaultLocale,
-		SignupEnabled: req.SignupEnabled,
+		Version:           req.Version,
+		DisplayName:       req.DisplayName,
+		LogoURL:           req.LogoURL,
+		DefaultLocale:     req.DefaultLocale,
+		SignupEnabled:     req.SignupEnabled,
+		PasswordMinLength: req.PasswordMinLength,
 	}, nil
+}
+
+// checkPasswordMinLengthJSON accepts only a JSON integer. Strings ("12"),
+// fractions (12.5), exponents, null and other types are invalid settings
+// (422), the same as an out-of-range value; the range itself is checked by
+// the domain.
+func checkPasswordMinLengthJSON(raw json.RawMessage) error {
+	var value int
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &value) != nil {
+		return fmt.Errorf("%w: passwordMinLength must be an integer", domain.ErrInvalidSettings)
+	}
+	return nil
 }
 
 func toSettingsResponse(settings domain.AppSettings, signupDefault bool) settingsdto.SettingsResponse {
@@ -211,13 +229,14 @@ func toSettingsResponse(settings domain.AppSettings, signupDefault bool) setting
 		updatedAt = settings.UpdatedAt.UTC().Format(time.RFC3339)
 	}
 	return settingsdto.SettingsResponse{
-		DisplayName:   settings.DisplayName,
-		LogoURL:       settings.LogoURL,
-		DefaultLocale: settings.DefaultLocale,
-		SignupEnabled: settings.SignupOn(signupDefault),
-		Version:       settings.Version,
-		UpdatedAt:     updatedAt,
-		UpdatedBy:     settings.UpdatedBy,
+		DisplayName:       settings.DisplayName,
+		LogoURL:           settings.LogoURL,
+		DefaultLocale:     settings.DefaultLocale,
+		SignupEnabled:     settings.SignupOn(signupDefault),
+		PasswordMinLength: settings.PasswordMinOn(),
+		Version:           settings.Version,
+		UpdatedAt:         updatedAt,
+		UpdatedBy:         settings.UpdatedBy,
 	}
 }
 

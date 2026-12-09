@@ -5,8 +5,9 @@ import (
 	"unicode/utf8"
 )
 
+// The minimum length is an admin setting (see DefaultMinPasswordRunes and
+// ports.PasswordPolicy); the maximums are fixed.
 const (
-	MinPasswordRunes = 15
 	MaxPasswordRunes = 128
 	MaxPasswordBytes = 1024
 )
@@ -16,24 +17,43 @@ type PasswordBlocklist interface {
 	Blocked(ctx context.Context, password string) (bool, error)
 }
 
-// ValidatePassword enforces the length policy without a blocklist.
+// ValidatePassword enforces the default length policy without a blocklist.
 func ValidatePassword(password string) error {
 	return ValidatePasswordContext(context.Background(), password, nil)
 }
 
-// ValidatePasswordContext enforces the password policy and optional contextual checks.
+// ValidatePasswordContext enforces the password policy with the default
+// minimum length (DefaultMinPasswordRunes) and optional contextual checks.
 func ValidatePasswordContext(
 	ctx context.Context,
 	password string,
 	blocklist PasswordBlocklist,
 	contextualTerms ...string,
 ) error {
+	return ValidatePasswordMin(ctx, password, DefaultMinPasswordRunes, blocklist, contextualTerms...)
+}
+
+// ValidatePasswordMin enforces the password policy with minRunes as the
+// minimum length in runes (the live admin setting). A minRunes below
+// MinPasswordRunesFloor is raised to it. The other rules (at most
+// MaxPasswordRunes runes and MaxPasswordBytes bytes, valid UTF-8, no
+// contextual term, not in the blocklist) do not change.
+func ValidatePasswordMin(
+	ctx context.Context,
+	password string,
+	minRunes int,
+	blocklist PasswordBlocklist,
+	contextualTerms ...string,
+) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if minRunes < MinPasswordRunesFloor {
+		minRunes = MinPasswordRunesFloor
+	}
 	runes := utf8.RuneCountInString(password)
 	if !utf8.ValidString(password) ||
-		runes < MinPasswordRunes ||
+		runes < minRunes ||
 		runes > MaxPasswordRunes ||
 		len(password) > MaxPasswordBytes {
 		return ErrWeakPassword

@@ -354,6 +354,70 @@ func TestAccountHTTP_PublicConfig(t *testing.T) {
 	}
 }
 
+// failingSettingsStore cannot read the settings row.
+type failingSettingsStore struct{}
+
+func (failingSettingsStore) Get(context.Context) (domain.AppSettings, error) {
+	return domain.AppSettings{}, errors.New("settings down")
+}
+
+func (failingSettingsStore) Update(context.Context, int64, domain.AppSettings) (domain.AppSettings, error) {
+	return domain.AppSettings{}, errors.New("settings down")
+}
+
+func publicPasswordMin(t *testing.T, engine *gin.Engine) int {
+	t.Helper()
+	w := doPet(engine, http.MethodGet, "/v1/public/config", "", "")
+	var env struct {
+		Data struct {
+			PasswordMinLength *int `json:"passwordMinLength"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil || w.Code != http.StatusOK || env.Data.PasswordMinLength == nil {
+		t.Fatalf("config code=%d body=%s err=%v", w.Code, w.Body.String(), err)
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control=%q, want no-store", got)
+	}
+	return *env.Data.PasswordMinLength
+}
+
+// The public config carries the minimum password length in force, read on
+// every request; 8 without a policy or when the settings cannot be read.
+func TestAccountHTTP_PublicConfigCarriesThePasswordMinimum(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	if got := publicPasswordMin(t, accountEngine(t, &stubSignup{}, &stubRecovery{}, true)); got != 8 {
+		t.Fatalf("no policy: passwordMinLength=%d, want 8", got)
+	}
+
+	store := &memSettingsStore{current: domain.DefaultAppSettings()}
+	settings := services.NewSettingsService(store, nil, false)
+	engine := gin.New()
+	NewAccountController(&stubSignup{}, &stubRecovery{}, settings, nil, nil, []byte("pepper"), engine).
+		WithPasswordPolicy(settings).RunController()
+	if got := publicPasswordMin(t, engine); got != 8 {
+		t.Fatalf("nothing saved: passwordMinLength=%d, want 8", got)
+	}
+	for _, minLength := range []int{20, 12} {
+		patch := domain.AppSettingsPatch{Version: store.current.Version, DisplayName: store.current.DisplayName,
+			DefaultLocale: store.current.DefaultLocale, PasswordMinLength: settingsIntPtr(minLength)}
+		if _, err := settings.Update(context.Background(), "admin", patch); err != nil {
+			t.Fatal(err)
+		}
+		if got := publicPasswordMin(t, engine); got != minLength {
+			t.Fatalf("saved %d: passwordMinLength=%d", minLength, got)
+		}
+	}
+
+	broken := services.NewSettingsService(failingSettingsStore{}, nil, false)
+	engine = gin.New()
+	NewAccountController(&stubSignup{}, &stubRecovery{}, broken, nil, nil, []byte("pepper"), engine).
+		WithPasswordPolicy(broken).RunController()
+	if got := publicPasswordMin(t, engine); got != 8 {
+		t.Fatalf("unreadable settings: passwordMinLength=%d, want 8", got)
+	}
+}
+
 // An admin flipping the switch takes effect on the next request, without
 // building the controller again.
 func TestAccountHTTP_SignupSwitchIsAskedPerRequest(t *testing.T) {

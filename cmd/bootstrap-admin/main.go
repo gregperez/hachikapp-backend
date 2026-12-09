@@ -60,7 +60,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	boot := services.NewAdminBootstrap(users, blocklist)
+	// The minimum password length is the one stored in Ajustes (8 while unset).
+	boot := services.NewAdminBootstrap(users, blocklist).WithPasswordPolicy(bootstrap.NewPasswordPolicy(db))
 	if err := boot.Run(context.Background(), name, email, password); err != nil {
 		if errors.Is(err, domain.ErrAdminExists) {
 			return fmt.Errorf("administrator already exists")

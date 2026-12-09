@@ -4,7 +4,7 @@
 package account
 
 // SignupRequest is the body of POST /v1/auth/signup.
-// @Description A new self-registered account. accountType is owner, vet or walker; a vet also gives professionalName and clinic. The password follows the current policy (at least 15 characters, not containing the name or email).
+// @Description A new self-registered account. accountType is owner, vet or walker; a vet also gives professionalName and clinic. The password follows the current policy (at least passwordMinLength characters from GET /v1/public/config, 8 to 64 as set in Ajustes; at most 128; not containing the name or email).
 type SignupRequest struct {
 	Name             string `json:"name" binding:"required,max=120" example:"Ana Pérez"`
 	Email            string `json:"email" binding:"required,email,max=254" example:"ana@example.test"`
