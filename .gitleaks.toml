@@ -27,4 +27,8 @@ regexes = [
   '''SECRETMATERIAL''',
   # Mnemonic UUID used as a plain test constant (testAccessID) in controller tests.
   '''3a2b1c0d-9e8f-4a7b-8c6d-5e4f3a2b1c0d''',
+  # Invented account passwords used only as fixtures in signup/account tests.
+  '''Huellas-Felices-2026''',
+  '''Otra-Clave-Larga-2026''',
+  '''ana-perez-mascotas-2026''',
 ]
