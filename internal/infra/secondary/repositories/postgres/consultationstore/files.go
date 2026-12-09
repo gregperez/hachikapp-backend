@@ -2,9 +2,11 @@ package consultationstore
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/gregperez/hachikapp-backend/internal/core/domain"
 	"github.com/gregperez/hachikapp-backend/internal/infra/config/database"
+	"github.com/jackc/pgx/v5"
 )
 
 func (s *Store) PutAttachment(ctx context.Context, ownerID, petID, id string, a domain.ConsultationAttachment) (domain.ConsultationAttachment, error) {
@@ -82,4 +84,37 @@ FOR UPDATE`, id, petID).Scan(&count)
 func addAttachmentCount(ctx context.Context, tx database.DBTX, id string, delta int) error {
 	_, err := tx.Exec(ctx, `UPDATE public.pet_consultations SET attachment_count = attachment_count + $2 WHERE id = $1::uuid`, id, delta)
 	return err
+}
+
+// loadAttachments fills the Attachments of consultations (sharing their
+// backing arrays, so the callers' elements change) with the metadata of
+// their files in upload order, in one query.
+func loadAttachments(ctx context.Context, tx database.DBTX, consultations []domain.Consultation) error {
+	if len(consultations) == 0 {
+		return nil
+	}
+	index := make(map[string]int, len(consultations))
+	ids := make([]string, 0, len(consultations))
+	for i := range consultations {
+		consultations[i].Attachments = []domain.ConsultationAttachment{}
+		index[consultations[i].ID] = i
+		ids = append(ids, consultations[i].ID)
+	}
+	rows, err := tx.Query(ctx, `SELECT f.id::text, f.consultation_id::text, f.content_type, f.filename, f.created_at
+FROM public.pet_consultation_files f
+WHERE f.consultation_id = ANY($1::uuid[])
+ORDER BY f.created_at, f.id`, ids)
+	if err != nil {
+		return err
+	}
+	return collect(rows, func(row pgx.Rows) error {
+		var a domain.ConsultationAttachment
+		if err := row.Scan(&a.ID, &a.ConsultationID, &a.ContentType, &a.Filename, &a.CreatedAt); err != nil {
+			return fmt.Errorf("scan consultation attachment: %w", err)
+		}
+		a.CreatedAt = a.CreatedAt.UTC()
+		c := &consultations[index[a.ConsultationID]]
+		c.Attachments = append(c.Attachments, a)
+		return nil
+	})
 }

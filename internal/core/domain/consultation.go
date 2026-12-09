@@ -94,6 +94,8 @@ type ConsultationInput struct {
 // always the pet's owner; a consultation signed by a vet carries the vet's
 // account in RecordedBy (empty once that account is deleted) and a copy of
 // its signature in RecordedByLabel. Its weight never changes the pet's.
+// Attachments lists its files in upload order, metadata only (Data is nil);
+// stores fill it on every read.
 type Consultation struct {
 	ID, PetID, OwnerID          string
 	Kind                        ConsultationKind
@@ -105,6 +107,7 @@ type Consultation struct {
 	Diagnosis                   string
 	MedicalOrder                string
 	AttachmentCount             int
+	Attachments                 []ConsultationAttachment
 	RecordedBy, RecordedByLabel string
 	Version                     int64
 	CreatedAt, UpdatedAt        time.Time

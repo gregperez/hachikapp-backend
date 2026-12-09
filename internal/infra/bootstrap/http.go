@@ -43,7 +43,7 @@ func NewEngine(deps HTTPDeps) *gin.Engine {
 	r := gin.New()
 	r.Use(httpapi.Recovery(lg))
 	r.Use(requestIDMiddleware())
-	r.Use(httpapi.LimitRequestBody(httpapi.DefaultMaxBodyBytes, httpapi.IsVaccineCertificateUpload))
+	r.Use(httpapi.LimitRequestBody(httpapi.DefaultMaxBodyBytes, httpapi.IsLargeUpload))
 	r.Use(accessLogMiddleware(lg))
 
 	corsCfg := cors.Config{

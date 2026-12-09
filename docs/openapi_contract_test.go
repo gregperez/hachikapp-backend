@@ -75,6 +75,16 @@ func TestOpenAPIContract(t *testing.T) {
 		"/v1/shared/pets/{id}/dewormings",
 		"/v1/shared/pets/{id}/dewormings/{did}",
 		"/v1/shared/pets/{id}/dewormings/{did}/photo",
+		"/v1/pets/{id}/history",
+		"/v1/pets/{id}/consultations",
+		"/v1/pets/{id}/consultations/{cid}",
+		"/v1/pets/{id}/consultations/{cid}/attachments",
+		"/v1/pets/{id}/consultations/{cid}/attachments/{aid}",
+		"/v1/shared/pets/{id}/history",
+		"/v1/shared/pets/{id}/consultations",
+		"/v1/shared/pets/{id}/consultations/{cid}",
+		"/v1/shared/pets/{id}/consultations/{cid}/attachments",
+		"/v1/shared/pets/{id}/consultations/{cid}/attachments/{aid}",
 		"/v1/pets/{id}/tags",
 		"/v1/pets/{id}/tags/{tagId}/disable",
 		"/v1/pets/{id}/scans",
@@ -103,6 +113,34 @@ func TestOpenAPIContract(t *testing.T) {
 		if strings.Contains(p, "/dewormings/") && strings.HasSuffix(p, "/certificate") {
 			t.Fatalf("deworming certificate path %s must not exist", p)
 		}
+	}
+
+	// Attachments upload as multipart (201); the vet's consultation and
+	// history schemas carry no owner-only data.
+	upload, _ := paths["/v1/pets/{id}/consultations/{cid}/attachments"].(map[string]any)
+	post, _ := upload["post"].(map[string]any)
+	consumes, _ := post["consumes"].([]any)
+	responses, _ := post["responses"].(map[string]any)
+	if len(consumes) != 1 || consumes[0] != "multipart/form-data" || responses["201"] == nil {
+		t.Fatalf("attachment upload: consumes=%v responses=%v", consumes, responses)
+	}
+	schemas, _ := doc["definitions"].(map[string]any)
+	vetSchemas := 0
+	for name, defAny := range schemas {
+		if !strings.Contains(name, "outputs_shared.") || (!strings.Contains(name, "Consultation") && !strings.Contains(name, "History")) {
+			continue
+		}
+		vetSchemas++
+		def, _ := defAny.(map[string]any)
+		props, _ := def["properties"].(map[string]any)
+		for _, private := range []string{"petId", "ownerId", "recordedBy", "locked", "deletable", "address", "comuna", "phone"} {
+			if _, ok := props[private]; ok {
+				t.Fatalf("vet schema %s exposes %s", name, private)
+			}
+		}
+	}
+	if vetSchemas != 4 {
+		t.Fatalf("vet consultation and history schemas=%d want 4", vetSchemas)
 	}
 
 	publicNoAuth := map[string]bool{

@@ -124,8 +124,9 @@ sea de la cuenta (ajena responde 404).
   (`due_soon`, `due_today`, `overdue`) de la última dosis de cada serie; el
   recálculo la mantiene al día y el proceso de avisos solo la consume.
 - Foto y certificado se guardan en PostgreSQL junto a la dosis. El certificado
-  (hasta 5 MiB) es la única ruta eximida del límite global de 1 MiB
-  (`httpapi.IsVaccineCertificateUpload`); su handler aplica `MaxBytesReader`.
+  (hasta 5 MiB) y los adjuntos de consultas son las únicas rutas eximidas del
+  límite global de 1 MiB (`httpapi.IsLargeUpload`); sus handlers aplican
+  `MaxBytesReader`.
 
 ### Desparasitantes (`kind`)
 
@@ -155,6 +156,45 @@ módulo:
   `#desparasitantes`. Un desparasitante con ciclo de 4 semanas o menos
   (1 mes cuenta como 4 semanas) no tiene aviso de 7 días antes
   (`domain.ReminderTimesFor`).
+
+## Historial médico
+
+Consultas propias más una línea de tiempo que las mezcla con las dosis
+(migración `000028`, tablas `pet_consultations` y `pet_consultation_files`):
+
+- **Puertos y almacén.** `ports.ConsultationPort` (consultas y adjuntos) y
+  `ports.HistoryPort` (línea de tiempo) los implementa `consultationstore`.
+  Toda lectura de consultas (`List`, `Get`, `Update` y cada página del
+  historial) trae `Consultation.Attachments`: id, nombre, tipo y fecha de cada
+  archivo, sin los bytes, en una consulta por lote (`consultation_id =
+  ANY(...)`) dentro de la misma instantánea. `attachment_count` se mantiene
+  aparte. Las escrituras bloquean la fila de la mascota, como las dosis, para
+  que los límites (500 consultas por mascota, 10 adjuntos por consulta)
+  aguanten la concurrencia.
+- **Línea de tiempo.** Orden `fecha DESC, hora DESC (sin hora al final del
+  día), fuente, id DESC` (`domain.CompareHistory`), paginada por cursor
+  keyset opaco (`limit` 1 a 50, 20 por defecto; un `limit` no entero, `0` o
+  fuera de rango y un cursor inválido responden 422). Las dosis superseded
+  también aparecen; su estado lo calcula `HistoryService` con la fecha de hoy.
+- **Firma y bloqueo.** Como en vacunas: una consulta firmada por un
+  veterinario es de solo lectura para el dueño (409 `CONSULTATION_LOCKED`).
+  Si el firmante perdió el acceso activo o la verificación, el dueño puede
+  eliminarla, pero no editarla ni tocar sus adjuntos. La vista del dueño
+  lleva `locked` y `deletable`; la del veterinario, `signedByMe`.
+- **Acceso.** Los veterinarios con acceso activo y verificado ven el
+  historial completo (también lo que cargó el dueño) sin permiso aparte
+  (`access.ViewHistory`); paseadores y extraños reciben 404. Por eso el correo
+  de solicitud de acceso dice que el acceso incluye vacunas, desparasitantes
+  e historial médico.
+- **Rutas.** `ConsultationController` (`/v1/pets/{id}/consultations…`),
+  `HistoryController` (`/v1/pets/{id}/history`) y
+  `SharedController.WithConsultations`/`WithHistory` (mismas rutas bajo
+  `/v1/shared/pets/{id}`, DTO de lista blanca de `dto/outputs/shared`). Los
+  adjuntos se suben como `multipart/form-data` (campo `file`, 201); el
+  handler lee la parte sin archivos temporales hasta 5 MiB y pasa al servicio
+  el `Content-Type` declarado de la parte, que debe coincidir con el
+  detectado. En el bootstrap `newHistoryUseCases` aplica `WithVetAccess` a
+  ambos servicios antes de entregarlos.
 
 ## Placas y ficha pública
 

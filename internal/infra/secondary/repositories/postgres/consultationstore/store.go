@@ -42,43 +42,59 @@ var (
 )
 
 func (s *Store) List(ctx context.Context, ownerID, petID string) ([]domain.Consultation, error) {
-	rows, err := s.db.Query(ctx, `SELECT `+consultationColumns+`
+	var consultations []domain.Consultation
+	err := s.read(ctx, "list consultations", func(tx database.Transaction) error {
+		rows, err := tx.Query(ctx, `SELECT `+consultationColumns+`
 FROM public.pet_consultations c
 JOIN public.pets p ON p.id = c.pet_id
 WHERE c.pet_id = $1::uuid AND p.owner_id = $2::uuid
 ORDER BY `+timelineOrder+`
 LIMIT $3`, petID, ownerID, domain.MaxConsultationsPerPet)
-	if err != nil {
-		return nil, mapErr("list consultations", err)
-	}
-	defer rows.Close()
-	consultations := make([]domain.Consultation, 0)
-	for rows.Next() {
-		c, err := scanConsultation(rows)
 		if err != nil {
-			return nil, fmt.Errorf("scan consultation: %w", err)
+			return err
 		}
-		consultations = append(consultations, c)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, mapErr("list consultations", err)
-	}
-	if len(consultations) == 0 {
-		// Tell an empty list apart from an unknown or foreign pet.
-		if err := checkOwned(ctx, s.db, ownerID, petID); err != nil {
-			return nil, mapErr("list consultations", err)
+		consultations = make([]domain.Consultation, 0)
+		err = collect(rows, func(row pgx.Rows) error {
+			c, err := scanConsultation(row)
+			if err != nil {
+				return fmt.Errorf("scan consultation: %w", err)
+			}
+			consultations = append(consultations, c)
+			return nil
+		})
+		if err != nil {
+			return err
 		}
+		if len(consultations) == 0 {
+			// Tell an empty list apart from an unknown or foreign pet.
+			return checkOwned(ctx, tx, ownerID, petID)
+		}
+		return loadAttachments(ctx, tx, consultations)
+	})
+	if err != nil {
+		return nil, err
 	}
 	return consultations, nil
 }
 
 func (s *Store) Get(ctx context.Context, ownerID, petID, id string) (domain.Consultation, error) {
-	c, err := scanConsultation(s.db.QueryRow(ctx, `SELECT `+consultationColumns+`
+	var c domain.Consultation
+	err := s.read(ctx, "get consultation", func(tx database.Transaction) error {
+		var err error
+		c, err = scanConsultation(tx.QueryRow(ctx, `SELECT `+consultationColumns+`
 FROM public.pet_consultations c
 JOIN public.pets p ON p.id = c.pet_id
 WHERE c.id = $1::uuid AND c.pet_id = $2::uuid AND p.owner_id = $3::uuid`, id, petID, ownerID))
+		if err != nil {
+			return err
+		}
+		one := []domain.Consultation{c}
+		err = loadAttachments(ctx, tx, one)
+		c = one[0]
+		return err
+	})
 	if err != nil {
-		return domain.Consultation{}, mapErr("get consultation", err)
+		return domain.Consultation{}, err
 	}
 	return c, nil
 }
@@ -146,6 +162,13 @@ WHERE c.id = $1::uuid
 RETURNING `+consultationColumns,
 			c.ID, string(c.Kind), c.OccurredOn, c.OccurredTime, c.DoctorName, c.Place,
 			c.WeightKg, c.TemperatureC, c.Observations, c.Diagnosis, c.MedicalOrder))
+		if err != nil {
+			return err
+		}
+		// The pet lock keeps the files still until the commit.
+		one := []domain.Consultation{updated}
+		err = loadAttachments(ctx, tx, one)
+		updated = one[0]
 		return err
 	})
 	if err != nil {
@@ -190,6 +213,17 @@ func checkOwned(ctx context.Context, db database.DBTX, ownerID, petID string) er
 		return domain.ErrNotFound
 	}
 	return nil
+}
+
+// read runs fn in a read-only REPEATABLE READ transaction, so a consultation
+// and its attachments come from one snapshot.
+func (s *Store) read(ctx context.Context, op string, fn func(tx database.Transaction) error) error {
+	return s.inTx(ctx, op, func(tx database.Transaction) error {
+		if _, err := tx.Exec(ctx, `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY`); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
 }
 
 // inTx runs fn in a transaction and maps its error (see mapErr).
@@ -242,6 +276,7 @@ func scanConsultation(row pgx.Row) (domain.Consultation, error) {
 		return domain.Consultation{}, err
 	}
 	c.Kind = domain.ConsultationKind(kind)
+	c.Attachments = []domain.ConsultationAttachment{}
 	c.OccurredOn = c.OccurredOn.UTC()
 	c.CreatedAt = c.CreatedAt.UTC()
 	c.UpdatedAt = c.UpdatedAt.UTC()

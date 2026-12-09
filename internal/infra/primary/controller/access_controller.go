@@ -207,7 +207,7 @@ func (ac *AccessController) InviteWalker() gin.HandlerFunc {
 
 // Approve godoc
 // @Summary Approve a vet's access request to one of my pets
-// @Description 409 while the vet is suspended (verification withdrawn); the request can still be rejected.
+// @Description The approved vet sees the pet's vaccines, dewormings and medical history (the owner's entries included) and may record signed ones. 409 while the vet is suspended (verification withdrawn); the request can still be rejected.
 // @Tags Access
 // @Security BearerAuth
 // @Param aid path string true "Access ID"
@@ -246,7 +246,7 @@ func (ac *AccessController) decide(approve bool) gin.HandlerFunc {
 
 // Revoke godoc
 // @Summary Remove an active access to one of my pets
-// @Description Takes effect immediately. Doses signed by a vet stay on the record.
+// @Description Takes effect immediately. Doses and consultations signed by a vet stay on the record; once the vet loses the access, the owner may delete its signed consultations.
 // @Tags Access
 // @Security BearerAuth
 // @Param aid path string true "Access ID"

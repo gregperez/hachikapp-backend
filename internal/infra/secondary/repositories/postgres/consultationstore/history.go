@@ -136,16 +136,23 @@ WHERE c.pet_id = $1::uuid AND c.id = ANY($2::uuid[])`, petID, consultationIDs)
 		if err != nil {
 			return nil, err
 		}
+		consultations := make([]domain.Consultation, 0, len(consultationIDs))
 		err = collect(rows, func(row pgx.Rows) error {
 			c, err := scanConsultation(row)
 			if err != nil {
 				return fmt.Errorf("scan consultation: %w", err)
 			}
-			found[historyKey{domain.HistoryConsultation, c.ID}] = domain.NewConsultationHistoryEntry(c)
+			consultations = append(consultations, c)
 			return nil
 		})
 		if err != nil {
 			return nil, err
+		}
+		if err := loadAttachments(ctx, tx, consultations); err != nil {
+			return nil, err
+		}
+		for _, c := range consultations {
+			found[historyKey{domain.HistoryConsultation, c.ID}] = domain.NewConsultationHistoryEntry(c)
 		}
 	}
 	if len(doseIDs) > 0 {

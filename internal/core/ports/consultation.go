@@ -13,6 +13,8 @@ import (
 // Writes lock the pet row (like the dose store) so the limits hold under
 // concurrent requests. The store never checks who may write: the services
 // decide on signatures and access, except that Update keeps the signer.
+// Every consultation it returns lists its attachments in Attachments (upload
+// order, metadata without Data; empty after Create).
 type ConsultationPort interface {
 	// List returns the pet's consultations in timeline order (date DESC, time
 	// DESC with untimed ones last, id DESC), or domain.ErrNotFound when the pet
@@ -55,7 +57,8 @@ type HistoryPort interface {
 	// never repeated nor skip others. Doses come with Status
 	// domain.StatusSuperseded when a later dose of their series exists and an
 	// empty Status otherwise (the caller computes it, as it depends on today);
-	// viewer flags are left unset. An unknown or foreign pet is
+	// viewer flags are left unset. Consultations list their attachments as
+	// ConsultationPort does. An unknown or foreign pet is
 	// domain.ErrNotFound.
 	Page(ctx context.Context, ownerID, petID string, cursor *domain.HistoryCursor, limit int) ([]domain.HistoryEntry, *domain.HistoryCursor, error)
 }
