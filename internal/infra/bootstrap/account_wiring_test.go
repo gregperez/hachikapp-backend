@@ -320,3 +320,27 @@ func TestAccountFlow_MixedCaseEmailLogsInAfterVerifying(t *testing.T) {
 		}
 	}
 }
+
+func TestProductionStartupWarnsAboutTheResendTestSenderAndSharedIPBuckets(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	compose(t, testLogger(&buf), func(o *bootstrap.Options) {
+		o.Config.Runtime.Environment = "production"
+		o.Config.Database.SSLMode = "require"
+		o.Config.Database.Password = "real-production-password-value"
+		o.Config.Public.BaseURL = "https://app.example.test"
+		o.Config.Public.VisitorPepper = strings.Repeat("p", 40)
+		o.Config.Auth.TrustedProxyCIDRs = nil
+		o.Config.Notifications.Resend = appconfig.ResendConfig{APIKey: "re_test_key_not_real", From: appconfig.DefaultResendFrom}
+	})
+	out := buf.String()
+	for _, want := range []string{"only the Resend account owner can receive mail until a domain is verified",
+		"signup, forgot-password and reset-password share one IP bucket"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("startup log lacks %q: %s", want, out)
+		}
+	}
+	if strings.Contains(out, "re_test_key_not_real") {
+		t.Fatal("startup log leaks the Resend key")
+	}
+}

@@ -411,6 +411,11 @@ func TestTrustedProxyWarning(t *testing.T) {
 	if !strings.Contains(w, "AUTH_TRUSTED_PROXY_CIDRS") || !strings.Contains(w, "every visitor") {
 		t.Fatalf("production without trusted proxies: warning=%q", w)
 	}
+	for _, route := range []string{"signup", "forgot-password", "reset-password", "one IP bucket for the whole site"} {
+		if !strings.Contains(w, route) {
+			t.Fatalf("warning does not mention %q: %q", route, w)
+		}
+	}
 
 	cfg.Auth.TrustedProxyCIDRs = []string{"10.0.0.0/8"}
 	if w := cfg.TrustedProxyWarning(); w != "" {
@@ -420,6 +425,35 @@ func TestTrustedProxyWarning(t *testing.T) {
 	dev := appconfig.Defaults()
 	dev.Auth.TrustedProxyCIDRs = nil
 	if w := dev.TrustedProxyWarning(); w != "" {
+		t.Fatalf("development: warning=%q", w)
+	}
+}
+
+func TestResendSenderWarning(t *testing.T) {
+	cfg := validProductionConfig()
+	cfg.Notifications.Resend = appconfig.ResendConfig{APIKey: "re_test_key_not_real", From: appconfig.DefaultResendFrom}
+	w := cfg.ResendSenderWarning()
+	if !strings.Contains(w, "RESEND_FROM") || !strings.Contains(w, "only the Resend account owner can receive mail until a domain is verified") {
+		t.Fatalf("default sender in production: warning=%q", w)
+	}
+	if strings.Contains(w, "re_test_key_not_real") {
+		t.Fatal("warning leaks the API key")
+	}
+	cfg.Notifications.Resend.From = "Hachikapp <onboarding@resend.dev>"
+	if w := cfg.ResendSenderWarning(); w == "" {
+		t.Fatal("default sender with a display name: no warning")
+	}
+	cfg.Notifications.Resend.From = "no-reply@example.test"
+	if w := cfg.ResendSenderWarning(); w != "" {
+		t.Fatalf("own sender: warning=%q", w)
+	}
+	cfg.Notifications.Resend = appconfig.ResendConfig{From: appconfig.DefaultResendFrom}
+	if w := cfg.ResendSenderWarning(); w != "" {
+		t.Fatalf("no Resend key: warning=%q", w)
+	}
+	dev := appconfig.Defaults()
+	dev.Notifications.Resend = appconfig.ResendConfig{APIKey: "re_test_key_not_real", From: appconfig.DefaultResendFrom}
+	if w := dev.ResendSenderWarning(); w != "" {
 		t.Fatalf("development: warning=%q", w)
 	}
 }
@@ -480,7 +514,7 @@ func TestSMTPValidation(t *testing.T) {
 	}
 }
 
-func TestProductionRequiresSMTPWhenEnabled(t *testing.T) {
+func TestProductionRequiresACompleteSMTPOrResendMailer(t *testing.T) {
 	cfg := validProductionConfig()
 	cfg.Notifications.Enabled = true
 	cfg.Notifications.SMTP = appconfig.SMTPConfig{Port: 587}
@@ -499,7 +533,6 @@ func TestProductionRequiresSMTPWhenEnabled(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("valid: %v", err)
 	}
-
 }
 
 // Password recovery is always on (and signup may be): production must have

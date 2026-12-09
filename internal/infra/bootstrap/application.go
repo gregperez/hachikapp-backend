@@ -313,6 +313,9 @@ func (a *Application) wire(opts Options) error {
 	if warning := opts.Config.TrustedProxyWarning(); warning != "" {
 		a.Logger.Warn(warning)
 	}
+	if warning := opts.Config.ResendSenderWarning(); warning != "" {
+		a.Logger.Warn(warning)
+	}
 	if err := a.wireOIDC(opts, users, accessStore, authn, recorder, recorder); err != nil {
 		return err
 	}
