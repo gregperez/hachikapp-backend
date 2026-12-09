@@ -15,11 +15,6 @@ import (
 	"github.com/gregperez/hachikapp-backend/internal/core/ports"
 )
 
-// earliestConsultationYear is the oldest year a consultation may carry, the
-// same floor as a pet's birth date (and a guard for dates such as year 0 that
-// the database cannot hold).
-const earliestConsultationYear = 1980
-
 // ConsultationService implements the owner-scoped consultation use cases and
 // the consultations vets sign on the pets shared with them. A signed
 // consultation is never edited by the owner; the owner may delete it once its
@@ -184,9 +179,6 @@ func (s *ConsultationService) build(ownerID, petID string, in domain.Consultatio
 	on, err := time.Parse("2006-01-02", in.OccurredOn)
 	if err != nil {
 		return domain.Consultation{}, fmt.Errorf("parse consultation date: %w", err)
-	}
-	if on.Year() < earliestConsultationYear {
-		return domain.Consultation{}, &domain.PetValidationError{Issues: []domain.PetFieldIssue{{Field: "occurredOn", Code: "too_old"}}}
 	}
 	c := domain.Consultation{
 		OwnerID: ownerID, PetID: petID, Kind: in.Kind, OccurredOn: on,

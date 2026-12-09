@@ -142,21 +142,10 @@ func (s *VaccineService) DeleteFileAsVet(ctx context.Context, vetID, petID, id s
 // of its kind to the pet. Walkers, owners, suspended vets and pets without an
 // active access are domain.ErrNotFound.
 func (s *VaccineService) vetPatient(ctx context.Context, vetID, petID string, capability access.Capability) (domain.Pet, domain.Profile, error) {
-	if s.store == nil || s.access == nil || s.shared == nil {
+	if s.store == nil {
 		return domain.Pet{}, domain.Profile{}, domain.ErrNotFound
 	}
-	profile, served, err := sharedViewer(ctx, s.access, vetID)
-	if err != nil {
-		return domain.Pet{}, domain.Profile{}, err
-	}
-	if !served || !access.Can(profile.AccountType, capability) || !isPetID(petID) {
-		return domain.Pet{}, domain.Profile{}, domain.ErrNotFound
-	}
-	pet, err := s.shared.SharedPet(ctx, vetID, petID, profile.AccountType)
-	if err != nil {
-		return domain.Pet{}, domain.Profile{}, err
-	}
-	return pet, profile, nil
+	return sharedVetPatient(ctx, s.access, s.shared, vetID, petID, capability)
 }
 
 // ownSignedDose is vetPatient for editing signed doses, plus the dose id

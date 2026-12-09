@@ -167,7 +167,8 @@ func vetConsultationView(c domain.Consultation, vetID string) domain.Consultatio
 
 // sharedVetPatient returns the pet and the caller's profile when the caller
 // is a served viewer whose account type holds capability and has an active
-// access of its kind to the pet (the dose service's vetPatient). Walkers,
+// access of its kind to the pet. It is the vet gate of the dose,
+// consultation and history services. Walkers,
 // owners, unverified vets, pets without an active access and services
 // without vet access are domain.ErrNotFound.
 func sharedVetPatient(ctx context.Context, accessPort ports.AccessPort, shared ports.SharedPort, vetID, petID string, capability access.Capability) (domain.Pet, domain.Profile, error) {

@@ -25,6 +25,11 @@ const (
 	MinConsultationTemperatureC       = 30.0
 	MaxConsultationTemperatureC       = 45.0
 
+	// EarliestConsultationYear is the oldest year a consultation may carry,
+	// the same floor as a pet's birth date (and a guard for dates such as
+	// year 0 that the database cannot hold).
+	EarliestConsultationYear = 1980
+
 	consultationTimeLayout = "15:04"
 )
 
@@ -164,7 +169,7 @@ func roundedPtr(value *float64, scale float64) *float64 {
 }
 
 // ValidateConsultationInput reports every invalid field. The date may not be
-// after today in loc (UTC when nil), and a time on today may not be after the
+// after today in loc (UTC when nil) nor before EarliestConsultationYear, and a time on today may not be after the
 // current minute there. Validation normalizes internally, so callers must
 // also call NormalizeConsultationInput before persisting.
 func ValidateConsultationInput(in ConsultationInput, now time.Time, loc *time.Location) error {
@@ -190,6 +195,8 @@ func ValidateConsultationInput(in ConsultationInput, now time.Time, loc *time.Lo
 		add("occurredOn", "invalid")
 	} else if today := dateOnly(local); d.After(today) {
 		add("occurredOn", "future")
+	} else if d.Year() < EarliestConsultationYear {
+		add("occurredOn", "too_old")
 	} else {
 		isToday = d.Equal(today)
 	}

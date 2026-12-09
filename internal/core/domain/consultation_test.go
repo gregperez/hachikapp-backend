@@ -42,6 +42,9 @@ func TestValidateConsultationInput(t *testing.T) {
 		{"date missing", with(func(in *ConsultationInput) { in.OccurredOn = "" }), "occurredOn", "required"},
 		{"date invalid", with(func(in *ConsultationInput) { in.OccurredOn = "2026-02-30" }), "occurredOn", "invalid"},
 		{"date future", with(func(in *ConsultationInput) { in.OccurredOn = "2026-12-10" }), "occurredOn", "future"},
+		{"date year zero", with(func(in *ConsultationInput) { in.OccurredOn = "0000-01-01" }), "occurredOn", "too_old"},
+		{"date before 1980", with(func(in *ConsultationInput) { in.OccurredOn = "1979-12-31" }), "occurredOn", "too_old"},
+		{"date in 1980", with(func(in *ConsultationInput) { in.OccurredOn = "1980-01-01" }), "", ""},
 		{"date today", with(func(in *ConsultationInput) { in.OccurredOn = "2026-12-09" }), "", ""},
 		{"today time now", with(func(in *ConsultationInput) { in.OccurredOn = "2026-12-09"; in.OccurredTime = "10:30" }), "", ""},
 		{"today time future", with(func(in *ConsultationInput) { in.OccurredOn = "2026-12-09"; in.OccurredTime = "10:31" }), "occurredTime", "future"},
@@ -108,6 +111,14 @@ func TestValidateConsultationInput_ReportsEveryField(t *testing.T) {
 		if issues[f] == "" {
 			t.Errorf("missing issue for %s: %v", f, issues)
 		}
+	}
+}
+
+func TestValidateConsultationInput_TooOldWithOtherIssues(t *testing.T) {
+	in := ConsultationInput{Kind: "x", OccurredOn: "1979-06-01", WeightKg: floatPtr(-1)}
+	issues := issueMap(ValidateConsultationInput(in, time.Now(), time.UTC))
+	if issues["occurredOn"] != "too_old" || issues["kind"] != "invalid" || issues["weightKg"] != "range" {
+		t.Fatalf("issues=%v", issues)
 	}
 }
 

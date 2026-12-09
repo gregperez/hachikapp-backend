@@ -346,6 +346,8 @@ func TestConsultationValidationIsPerField(t *testing.T) {
 		{"bad date", control("2026-02-30"), map[string]string{"occurredOn": "invalid"}},
 		{"year zero", control("0000-01-01"), map[string]string{"occurredOn": "too_old"}},
 		{"before 1980", control("1979-12-31"), map[string]string{"occurredOn": "too_old"}},
+		{"too old with other issues", domain.ConsultationInput{Kind: "x", OccurredOn: "1979-12-31", WeightKg: &heavy},
+			map[string]string{"occurredOn": "too_old", "kind": "invalid", "weightKg": "range"}},
 		{"bad time", domain.ConsultationInput{Kind: "control", OccurredOn: "2026-12-01", OccurredTime: "24:00"}, map[string]string{"occurredTime": "invalid"}},
 		{"today later than now", domain.ConsultationInput{Kind: "control", OccurredOn: "2026-12-09", OccurredTime: "12:01"}, map[string]string{"occurredTime": "future"}},
 		{"ranges", domain.ConsultationInput{Kind: "control", OccurredOn: "2026-12-01", WeightKg: &heavy, TemperatureC: &cold},
