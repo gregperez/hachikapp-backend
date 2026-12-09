@@ -20,6 +20,10 @@ func TestCan_Matrix(t *testing.T) {
 		{RegisterSignedVaccine, false, true, false},
 		{EditOwnUnsignedDoses, true, false, false},
 		{EditSignedDoses, false, true, false},
+		{ViewDewormings, true, true, false},
+		{RegisterSignedDeworming, false, true, false},
+		{EditOwnUnsignedDewormings, true, false, false},
+		{EditSignedDewormings, false, true, false},
 		{PostComment, false, false, true},
 		{EditPetBase, true, false, false},
 	}
@@ -49,15 +53,15 @@ func TestFields_VetHasNoAddressOrPhones(t *testing.T) {
 	if f.Address || f.Comuna || f.OwnerPhones || f.SecondOwner {
 		t.Fatalf("vet must not see address/comuna/phones/second owner: %+v", f)
 	}
-	if !f.Chip || !f.Surgeries || !f.Weight || !f.BirthDate || !f.Vaccines || !f.OwnerName || !f.Photo {
-		t.Fatalf("vet must see chip, surgeries, weight, birth date, vaccines, owner name: %+v", f)
+	if !f.Chip || !f.Surgeries || !f.Weight || !f.BirthDate || !f.Vaccines || !f.Dewormings || !f.OwnerName || !f.Photo {
+		t.Fatalf("vet must see chip, surgeries, weight, birth date, vaccines, dewormings, owner name: %+v", f)
 	}
 }
 
 func TestFields_WalkerHasNoChipOrAddress(t *testing.T) {
 	f := Fields(domain.AccountWalker)
-	if f.Chip || f.Address || f.Comuna || f.Surgeries || f.Weight || f.PublicVisibility || f.Vaccines {
-		t.Fatalf("walker must not see chip/address/comuna/surgeries/weight/visibility/vaccines: %+v", f)
+	if f.Chip || f.Address || f.Comuna || f.Surgeries || f.Weight || f.PublicVisibility || f.Vaccines || f.Dewormings {
+		t.Fatalf("walker must not see chip/address/comuna/surgeries/weight/visibility/vaccines/dewormings: %+v", f)
 	}
 	if !f.Photo || !f.Traits || !f.OwnerName || !f.OwnerPhones || !f.SecondOwner {
 		t.Fatalf("walker must see photo, traits, owner name, phones, second owner: %+v", f)
@@ -65,10 +69,30 @@ func TestFields_WalkerHasNoChipOrAddress(t *testing.T) {
 }
 
 func TestFields_OwnerSeesEverythingUnknownNothing(t *testing.T) {
-	if Fields(domain.AccountOwner) != (FieldSet{true, true, true, true, true, true, true, true, true, true, true, true, true}) {
+	if Fields(domain.AccountOwner) != (FieldSet{true, true, true, true, true, true, true, true, true, true, true, true, true, true}) {
 		t.Fatal("owner must see everything")
 	}
 	if Fields("x") != (FieldSet{}) {
 		t.Fatal("unknown type must see nothing")
+	}
+}
+
+// Each deworming capability is granted exactly like its vaccine equivalent.
+func TestCan_DewormingsMirrorVaccines(t *testing.T) {
+	pairs := map[Capability]Capability{
+		ViewDewormings:            ViewVaccines,
+		RegisterSignedDeworming:   RegisterSignedVaccine,
+		EditOwnUnsignedDewormings: EditOwnUnsignedDoses,
+		EditSignedDewormings:      EditSignedDoses,
+	}
+	for _, typ := range []domain.AccountType{domain.AccountOwner, domain.AccountVet, domain.AccountWalker} {
+		for d, v := range pairs {
+			if Can(typ, d) != Can(typ, v) {
+				t.Errorf("%s: %s=%v but %s=%v", typ, d, Can(typ, d), v, Can(typ, v))
+			}
+		}
+		if f := Fields(typ); f.Dewormings != f.Vaccines {
+			t.Errorf("%s: Dewormings=%v Vaccines=%v", typ, f.Dewormings, f.Vaccines)
+		}
 	}
 }

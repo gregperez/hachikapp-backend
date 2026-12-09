@@ -255,3 +255,144 @@ func TestVaccineSignedAndLocked(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateDoseInputRejectsSingleForDeworming(t *testing.T) {
+	today := utcDate(2026, 12, 9)
+	in := VaccineInput{Name: "Antiparasitario interno", AppliedOn: "2026-12-01", PeriodKind: PeriodSingle}
+	err := ValidateDoseInput(DoseDeworming, in, today)
+	if got := issueMap(err)["periodKind"]; got != "invalid" {
+		t.Fatalf("err=%v want periodKind:invalid", err)
+	}
+	if !errors.Is(err, ErrInvalidPet) {
+		t.Fatal("must unwrap to ErrInvalidPet")
+	}
+	// Other issues are still reported next to it, in field order.
+	in.Name = ""
+	var ve *PetValidationError
+	if !errors.As(ValidateDoseInput(DoseDeworming, in, today), &ve) || len(ve.Issues) != 2 ||
+		ve.Issues[0].Field != "name" || ve.Issues[1].Field != "periodKind" {
+		t.Fatalf("issues=%+v", ve)
+	}
+	// Single stays valid for vaccines, also through the zero kind.
+	in.Name = "Antirrábica"
+	for _, k := range []DoseKind{DoseVaccine, ""} {
+		if err := ValidateDoseInput(k, in, today); err != nil {
+			t.Fatalf("kind %q: %v", k, err)
+		}
+	}
+}
+
+func TestValidateDoseInputSameRulesForBothKinds(t *testing.T) {
+	today := utcDate(2026, 12, 9)
+	base := VaccineInput{Name: "Collar antipulgas", AppliedOn: "2026-12-01", PeriodKind: PeriodMonths, PeriodValue: intPtr(6)}
+	with := func(f func(*VaccineInput)) VaccineInput { in := base; f(&in); return in }
+	valid := []VaccineInput{
+		base,
+		with(func(i *VaccineInput) { i.PeriodKind = PeriodYearly; i.PeriodValue = nil }),
+		with(func(i *VaccineInput) { i.PeriodKind = PeriodWeeks; i.PeriodValue = intPtr(1) }),
+		with(func(i *VaccineInput) { i.PeriodKind = PeriodWeeks; i.PeriodValue = intPtr(52) }),
+		with(func(i *VaccineInput) { i.PeriodValue = intPtr(36); i.Name = strings.Repeat("a", 80) }),
+		with(func(i *VaccineInput) { i.AppliedOn = "2026-12-09"; i.NextDueOn = "2027-01-15" }),
+		with(func(i *VaccineInput) {
+			i.VetName = "Dra. Vera"
+			i.Place = "Clínica Sur"
+			i.PeriodKind = " Weeks "
+			i.PeriodValue = intPtr(4)
+		}),
+	}
+	for _, k := range []DoseKind{DoseVaccine, DoseDeworming} {
+		for i, in := range valid {
+			if err := ValidateDoseInput(k, in, today); err != nil {
+				t.Fatalf("%s valid %d: %v", k, i, err)
+			}
+		}
+		for _, bad := range []struct {
+			in          VaccineInput
+			field, code string
+		}{
+			{with(func(i *VaccineInput) { i.Name = "" }), "name", "required"},
+			{with(func(i *VaccineInput) { i.PeriodKind = "daily" }), "periodKind", "invalid"},
+			{with(func(i *VaccineInput) { i.PeriodKind = "" }), "periodKind", "required"},
+			{with(func(i *VaccineInput) { i.PeriodValue = intPtr(37) }), "periodValue", "range"},
+			{with(func(i *VaccineInput) { i.AppliedOn = "2026-12-10" }), "appliedOn", "future"},
+		} {
+			if got := issueMap(ValidateDoseInput(k, bad.in, today))[bad.field]; got != bad.code {
+				t.Fatalf("%s %+v: got %s:%q want %s", k, bad.in, bad.field, got, bad.code)
+			}
+		}
+	}
+}
+
+func TestDewormingStatusNeverSingle(t *testing.T) {
+	today := utcDate(2026, 12, 9)
+	due := utcDate(2027, 3, 9)
+	for _, pk := range []VaccinePeriodKind{PeriodWeeks, PeriodMonths, PeriodYearly} {
+		v := Vaccine{Kind: DoseDeworming, PeriodKind: pk, PeriodValue: intPtr(3), NextDueOn: &due}
+		if got := VaccineStatusOf(v, true, today); got != StatusUpToDate {
+			t.Fatalf("%s: got %s", pk, got)
+		}
+	}
+}
+
+func TestReminderTimesFor(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Skip("tzdata unavailable")
+	}
+	due := utcDate(2026, 4, 8) // DST ends 2026-04-04: due_soon (04-01) is UTC-3, the rest UTC-4.
+	dose := func(kind DoseKind, pk VaccinePeriodKind, n int) Vaccine {
+		v := Vaccine{Kind: kind, PeriodKind: pk, NextDueOn: &due}
+		if pk != PeriodYearly {
+			v.PeriodValue = intPtr(n)
+		}
+		return v
+	}
+	cases := []struct {
+		name    string
+		v       Vaccine
+		dueSoon bool
+	}{
+		{"deworming 4 weeks", dose(DoseDeworming, PeriodWeeks, 4), false},
+		{"deworming 1 week", dose(DoseDeworming, PeriodWeeks, 1), false},
+		{"deworming 1 month", dose(DoseDeworming, PeriodMonths, 1), false},
+		{"deworming 5 weeks", dose(DoseDeworming, PeriodWeeks, 5), true},
+		{"deworming 2 months", dose(DoseDeworming, PeriodMonths, 2), true},
+		{"deworming yearly", dose(DoseDeworming, PeriodYearly, 0), true},
+		{"vaccine 1 month", dose(DoseVaccine, PeriodMonths, 1), true},
+		{"vaccine 2 weeks", dose(DoseVaccine, PeriodWeeks, 2), true},
+		{"zero kind 1 month", dose("", PeriodMonths, 1), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ReminderTimesFor(tc.v, loc)
+			want := ReminderTimes(due, loc)
+			if !tc.dueSoon {
+				delete(want, ReminderDueSoon)
+			}
+			if len(got) != len(want) {
+				t.Fatalf("got %v want %v", got, want)
+			}
+			for k, w := range want {
+				g, ok := got[k]
+				if !ok || !g.Equal(w) || g.Hour() != 9 || g.Location() != loc {
+					t.Fatalf("%s: got %v want %v", k, g, w)
+				}
+			}
+			if _, off := got[ReminderDueToday].Zone(); off != -4*3600 {
+				t.Fatalf("due_today offset %d", off)
+			}
+		})
+	}
+	if got := ReminderTimesFor(Vaccine{Kind: DoseDeworming, PeriodKind: PeriodYearly}, loc); len(got) != 0 {
+		t.Fatalf("no next due must give no reminders: %v", got)
+	}
+}
+
+func TestDoseLimits(t *testing.T) {
+	if MaxDosesPerPetKind != 200 || MaxVaccinesPerPet != MaxDosesPerPetKind {
+		t.Fatal("limit must be 200 per pet and kind")
+	}
+	if errors.Is(ErrDewormingLimitReached, ErrVaccineLimitReached) {
+		t.Fatal("limit errors must be distinct")
+	}
+}

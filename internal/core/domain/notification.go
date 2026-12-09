@@ -19,6 +19,12 @@ const (
 	NotificationVaccineDue     NotificationKind = "vaccine_due"
 	NotificationVaccineOverdue NotificationKind = "vaccine_overdue"
 
+	// Deworming reminders; like vaccine reminders they point at a dose
+	// (Notification.VaccineID).
+	NotificationDewormingDueSoon NotificationKind = "deworming_due_soon"
+	NotificationDewormingDue     NotificationKind = "deworming_due"
+	NotificationDewormingOverdue NotificationKind = "deworming_overdue"
+
 	// NotificationAccessRequested tells an owner that a vet asks for access to
 	// a pet (bell and email).
 	NotificationAccessRequested NotificationKind = "access_requested"
@@ -72,6 +78,15 @@ type TagMessageSummary struct {
 func (k NotificationKind) IsVaccine() bool {
 	switch k {
 	case NotificationVaccineDueSoon, NotificationVaccineDue, NotificationVaccineOverdue:
+		return true
+	}
+	return false
+}
+
+// IsDeworming reports whether the kind is a deworming reminder.
+func (k NotificationKind) IsDeworming() bool {
+	switch k {
+	case NotificationDewormingDueSoon, NotificationDewormingDue, NotificationDewormingOverdue:
 		return true
 	}
 	return false
