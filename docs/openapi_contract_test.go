@@ -79,6 +79,12 @@ func TestOpenAPIContract(t *testing.T) {
 		"/v1/public/scans/{scanId}/location",
 		"/v1/admin/tag-batches",
 		"/v1/admin/tag-batches/{id}/codes.csv",
+		"/v1/public/config",
+		"/v1/auth/signup",
+		"/v1/auth/verify-email",
+		"/v1/auth/resend-verification",
+		"/v1/auth/forgot-password",
+		"/v1/auth/reset-password",
 	}
 	for _, p := range required {
 		if _, ok := paths[p]; !ok {
@@ -99,6 +105,12 @@ func TestOpenAPIContract(t *testing.T) {
 		"post /v1/public/tags/{code}/scans":       true,
 		"post /v1/public/scans/{scanId}/messages": true,
 		"post /v1/public/scans/{scanId}/contact":  true,
+		"get /v1/public/config":                   true,
+		"post /v1/auth/signup":                    true,
+		"post /v1/auth/verify-email":              true,
+		"post /v1/auth/resend-verification":       true,
+		"post /v1/auth/forgot-password":           true,
+		"post /v1/auth/reset-password":            true,
 	}
 	for path, methods := range paths {
 		methodMap, _ := methods.(map[string]any)

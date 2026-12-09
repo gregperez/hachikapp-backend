@@ -43,12 +43,13 @@ func (ic *InvitationController) RunController() {
 	if ic.invitations == nil {
 		return
 	}
-	ic.r.POST("/v1/invitations/accept", invitationHeaders, ic.Accept())
+	ic.r.POST("/v1/invitations/accept", tokenRouteHeaders, ic.Accept())
 }
 
-// invitationHeaders keeps the response out of caches and the page URL (which
-// holds the token on the front end) out of Referer headers.
-func invitationHeaders(c *gin.Context) {
+// tokenRouteHeaders keeps the response of a route taking a link token out of
+// caches and the page URL (which holds the token on the front end) out of
+// Referer headers.
+func tokenRouteHeaders(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("Referrer-Policy", "no-referrer")
 	c.Next()

@@ -144,7 +144,46 @@ func (l *HTTPLifecycle) Stop(ctx context.Context) error {
 	}
 }
 
+// BackgroundMailer is a mailer that sends from its own workers (mailer.Async).
+type BackgroundMailer interface {
+	Start()
+	Close(ctx context.Context) error
+}
+
+// MailerLifecycle runs a background mailer's workers on start and closes it
+// on stop: it stops taking email and waits for the queued ones until the
+// stop deadline.
+type MailerLifecycle struct {
+	mailer BackgroundMailer
+}
+
+func NewMailerLifecycle(mailer BackgroundMailer) *MailerLifecycle {
+	return &MailerLifecycle{mailer: mailer}
+}
+
+func (l *MailerLifecycle) Start(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if l == nil || l.mailer == nil {
+		return fmt.Errorf("mailer lifecycle is not configured")
+	}
+	l.mailer.Start()
+	return nil
+}
+
+func (l *MailerLifecycle) Stop(ctx context.Context) error {
+	if l == nil || l.mailer == nil {
+		return nil
+	}
+	if err := l.mailer.Close(ctx); err != nil {
+		return fmt.Errorf("close account mailer: %w", err)
+	}
+	return nil
+}
+
 var (
+	_ initModules.Lifecycle = (*MailerLifecycle)(nil)
 	_ initModules.Lifecycle = (*DatabaseLifecycle)(nil)
 	_ initModules.Lifecycle = (*TranslateLifecycle)(nil)
 	_ initModules.Lifecycle = (*HTTPLifecycle)(nil)
