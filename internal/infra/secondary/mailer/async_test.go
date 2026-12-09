@@ -69,7 +69,7 @@ func checkLogClean(t *testing.T, out string) {
 func TestAsyncSendsInTheBackgroundWithADetachedContext(t *testing.T) {
 	t.Parallel()
 	inner := &innerMailer{}
-	m := NewAsync(inner, slog.New(slog.DiscardHandler), 4, 2, time.Second)
+	m := mustAsync(t, inner, slog.New(slog.DiscardHandler), 4, 2, time.Second)
 	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), ctxKey{}, "req-1"))
 	for i := 0; i < 3; i++ {
 		if err := m.Send(ctx, testEmail(i)); err != nil {
@@ -93,7 +93,7 @@ func TestAsyncSendsInTheBackgroundWithADetachedContext(t *testing.T) {
 func TestAsyncSendReturnsBeforeTheInnerSend(t *testing.T) {
 	t.Parallel()
 	inner := &innerMailer{block: make(chan struct{})}
-	m := NewAsync(inner, slog.New(slog.DiscardHandler), 1, 1, time.Second)
+	m := mustAsync(t, inner, slog.New(slog.DiscardHandler), 1, 1, time.Second)
 	done := make(chan error, 1)
 	go func() { done <- m.Send(context.Background(), testEmail(1)) }()
 	select {
@@ -117,7 +117,7 @@ func TestAsyncDropsWhenTheQueueIsFull(t *testing.T) {
 	t.Parallel()
 	inner := &innerMailer{block: make(chan struct{}), started: make(chan struct{}, 10)}
 	var logs bytes.Buffer
-	m := NewAsync(inner, slog.New(slog.NewTextHandler(&logs, nil)), 1, 1, time.Second)
+	m := mustAsync(t, inner, slog.New(slog.NewTextHandler(&logs, nil)), 1, 1, time.Second)
 	ctx := context.Background()
 	if err := m.Send(ctx, testEmail(0)); err != nil { // taken by the worker
 		t.Fatal(err)
@@ -147,7 +147,7 @@ func TestAsyncLogsFailuresWithoutRecipientOrText(t *testing.T) {
 	t.Parallel()
 	inner := &innerMailer{err: errors.New("550 mailbox unavailable <user1@example.test>")}
 	var logs bytes.Buffer
-	m := NewAsync(inner, slog.New(slog.NewTextHandler(&logs, nil)), 2, 1, time.Second)
+	m := mustAsync(t, inner, slog.New(slog.NewTextHandler(&logs, nil)), 2, 1, time.Second)
 	if err := m.Send(context.Background(), testEmail(1)); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestAsyncBoundsEachSendWithTheTimeout(t *testing.T) {
 	t.Parallel()
 	inner := &innerMailer{wait: true}
 	var logs bytes.Buffer
-	m := NewAsync(inner, slog.New(slog.NewTextHandler(&logs, nil)), 1, 1, 20*time.Millisecond)
+	m := mustAsync(t, inner, slog.New(slog.NewTextHandler(&logs, nil)), 1, 1, 20*time.Millisecond)
 	if err := m.Send(context.Background(), testEmail(1)); err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestAsyncBoundsEachSendWithTheTimeout(t *testing.T) {
 func TestAsyncCloseRefusesNewEmailsAndHonoursItsContext(t *testing.T) {
 	t.Parallel()
 	inner := &innerMailer{block: make(chan struct{}), started: make(chan struct{}, 1)}
-	m := NewAsync(inner, slog.New(slog.DiscardHandler), 1, 1, time.Second)
+	m := mustAsync(t, inner, slog.New(slog.DiscardHandler), 1, 1, time.Second)
 	if err := m.Send(context.Background(), testEmail(1)); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestAsyncCloseRefusesNewEmailsAndHonoursItsContext(t *testing.T) {
 func TestAsyncConcurrentSendAndClose(t *testing.T) {
 	t.Parallel()
 	inner := &innerMailer{}
-	m := NewAsync(inner, slog.New(slog.DiscardHandler), 8, 2, time.Second)
+	m := mustAsync(t, inner, slog.New(slog.DiscardHandler), 8, 2, time.Second)
 	var wg sync.WaitGroup
 	for i := 0; i < 50; i++ {
 		wg.Add(1)
@@ -223,4 +223,94 @@ func TestAsyncConcurrentSendAndClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	wg.Wait()
+}
+
+func mustAsync(t *testing.T, inner *innerMailer, logger *slog.Logger, queue, workers int, timeout time.Duration) *Async {
+	t.Helper()
+	m, err := NewAsync(inner, logger, queue, workers, timeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestAsyncRefusesAMissingInnerMailerOrTimeout(t *testing.T) {
+	t.Parallel()
+	if _, err := NewAsync(nil, nil, 1, 1, time.Second); err == nil {
+		t.Fatal("nil inner mailer accepted")
+	}
+	var nilInner *innerMailer
+	if _, err := NewAsync(nilInner, nil, 1, 1, time.Second); err == nil {
+		t.Fatal("typed nil inner mailer accepted")
+	}
+	for _, timeout := range []time.Duration{0, -time.Second} {
+		if _, err := NewAsync(&innerMailer{}, nil, 1, 1, timeout); err == nil {
+			t.Fatalf("timeout %v accepted", timeout)
+		}
+	}
+}
+
+// panicMailer panics on its first send and records the later ones.
+type panicMailer struct {
+	mu    sync.Mutex
+	calls int
+	sent  []domain.Email
+}
+
+func (p *panicMailer) Send(_ context.Context, e domain.Email) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls++
+	if p.calls == 1 {
+		panic("send to <" + e.To + "> blew up: " + e.Text)
+	}
+	p.sent = append(p.sent, e)
+	return nil
+}
+
+func TestAsyncSurvivesAPanickingInnerMailer(t *testing.T) {
+	t.Parallel()
+	inner := &panicMailer{}
+	var logs syncBuffer
+	m, err := NewAsync(inner, slog.New(slog.NewTextHandler(&logs, nil)), 4, 1, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if err := m.Send(context.Background(), testEmail(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	inner.mu.Lock()
+	sent := len(inner.sent)
+	inner.mu.Unlock()
+	if sent != 2 {
+		t.Fatalf("sent %d emails after the panic, want 2 (the worker must keep going)", sent)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "async email panicked") {
+		t.Fatalf("panic not logged: %s", out)
+	}
+	checkLogClean(t, out)
+}
+
+// syncBuffer is a bytes.Buffer safe for the worker goroutines.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

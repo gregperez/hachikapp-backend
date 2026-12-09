@@ -3,7 +3,9 @@ package mailer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"reflect"
 	"sync"
 	"time"
 
@@ -41,9 +43,19 @@ type asyncJob struct {
 var _ ports.Mailer = (*Async)(nil)
 
 // NewAsync starts workers (at least 1) draining a queue of size queue (at
-// least 1). Each send to inner is bounded by timeout. A nil logger discards.
-// Call Close on shutdown to stop accepting email and drain the queue.
-func NewAsync(inner ports.Mailer, logger *slog.Logger, queue, workers int, timeout time.Duration) *Async {
+// least 1). Each send to inner is bounded by timeout, which must be
+// positive; inner must honour the context it gets (stop when it is done),
+// otherwise a stuck send holds its worker past the timeout. A panic in inner
+// is recovered and logged (class only) and the worker goes on. A nil logger
+// discards. Call Close on shutdown to stop accepting email and drain the
+// queue.
+func NewAsync(inner ports.Mailer, logger *slog.Logger, queue, workers int, timeout time.Duration) (*Async, error) {
+	if isNilMailer(inner) {
+		return nil, errors.New("async mailer: inner mailer is required")
+	}
+	if timeout <= 0 {
+		return nil, fmt.Errorf("async mailer: timeout must be positive, got %s", timeout)
+	}
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
@@ -62,7 +74,16 @@ func NewAsync(inner ports.Mailer, logger *slog.Logger, queue, workers int, timeo
 		a.workers.Wait()
 		close(a.done)
 	}()
-	return a
+	return a, nil
+}
+
+// isNilMailer reports a nil interface or an interface holding a nil pointer.
+func isNilMailer(m ports.Mailer) bool {
+	if m == nil {
+		return true
+	}
+	v := reflect.ValueOf(m)
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }
 
 // Send queues email and returns at once. A full queue drops the email (logged)
@@ -108,6 +129,13 @@ func (a *Async) work() {
 func (a *Async) send(job asyncJob) {
 	ctx, cancel := context.WithTimeout(job.ctx, a.timeout)
 	defer cancel()
+	defer func() {
+		// The panic value may hold the recipient or the body: log only that
+		// it happened.
+		if recover() != nil {
+			a.logger.ErrorContext(ctx, "async email panicked")
+		}
+	}()
 	if err := a.inner.Send(ctx, job.email); err != nil {
 		a.logger.WarnContext(ctx, "async email failed", "error_class", domain.ErrorClass(err))
 	}
