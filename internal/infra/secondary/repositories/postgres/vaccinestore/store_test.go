@@ -214,7 +214,7 @@ func TestCreateSchedulesThreeReminders(t *testing.T) {
 	}
 	f.expectScheduled(t, got.ID, date("2026-07-01"), allPending)
 
-	read, err := f.store.Get(context.Background(), f.ownerID, f.petID, got.ID)
+	read, err := f.store.Get(context.Background(), f.ownerID, f.petID, domain.DoseVaccine, got.ID)
 	if err != nil || read.ID != got.ID || !read.AppliedOn.Equal(got.AppliedOn) || read.Version != 1 {
 		t.Fatalf("get=%+v err=%v", read, err)
 	}
@@ -248,7 +248,7 @@ func TestNewDoseSupersedesPrevious(t *testing.T) {
 	if f.pendingCount(t, second.ID) != 3 || f.pendingCount(t, other.ID) != 3 {
 		t.Fatal("another series must not cancel antirrábica")
 	}
-	list, err := f.store.List(context.Background(), f.ownerID, f.petID)
+	list, err := f.store.List(context.Background(), f.ownerID, f.petID, domain.DoseVaccine)
 	if err != nil || len(list) != 3 {
 		t.Fatalf("list=%v err=%v", list, err)
 	}
@@ -316,17 +316,17 @@ func TestDeleteLatestRestoresPrevious(t *testing.T) {
 	f := newFixture(t, "vaccine-delete@example.test")
 	first := f.create(t, f.dose("Antirrábica", "2026-01-10", domain.PeriodYearly, nil))
 	second := f.create(t, f.dose("Antirrábica", "2026-05-10", domain.PeriodYearly, nil))
-	if err := f.store.Delete(context.Background(), f.ownerID, f.petID, second.ID, f.loc, now); err != nil {
+	if err := f.store.Delete(context.Background(), f.ownerID, f.petID, domain.DoseVaccine, second.ID, f.loc, now); err != nil {
 		t.Fatal(err)
 	}
 	f.expectScheduled(t, first.ID, date("2027-01-10"), allPending)
 	if got := f.reminders(t, second.ID); len(got) != 0 {
 		t.Fatalf("deleted dose reminders=%v", got)
 	}
-	if _, err := f.store.Get(context.Background(), f.ownerID, f.petID, second.ID); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := f.store.Get(context.Background(), f.ownerID, f.petID, domain.DoseVaccine, second.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("get deleted: %v", err)
 	}
-	if err := f.store.Delete(context.Background(), f.ownerID, f.petID, second.ID, f.loc, now); !errors.Is(err, domain.ErrNotFound) {
+	if err := f.store.Delete(context.Background(), f.ownerID, f.petID, domain.DoseVaccine, second.ID, f.loc, now); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("delete twice: %v", err)
 	}
 }
@@ -389,7 +389,7 @@ FROM generate_series(1, $3::int - 1) AS g`, f.petID, f.ownerID, domain.MaxVaccin
 	if !errors.Is(err, domain.ErrVaccineLimitReached) {
 		t.Fatalf("201st dose: %v", err)
 	}
-	list, err := f.store.List(context.Background(), f.ownerID, f.petID)
+	list, err := f.store.List(context.Background(), f.ownerID, f.petID, domain.DoseVaccine)
 	if err != nil || len(list) != domain.MaxVaccinesPerPet {
 		t.Fatalf("list len=%d err=%v", len(list), err)
 	}
@@ -418,7 +418,7 @@ func TestForeignOwnerNotFound(t *testing.T) {
 	ownerB := createUser(t, f.pool, "vaccine-owner-b@example.test")
 	otherPet := f.createPet(t, f.ownerID, "Toby")
 	v := f.create(t, f.dose("Antirrábica", "2026-01-10", domain.PeriodYearly, nil))
-	if err := f.store.PutFile(ctx, f.ownerID, f.petID, v.ID, domain.VaccineFile{Kind: domain.VaccineFilePhoto, ContentType: "image/jpeg", Data: []byte{1}}); err != nil {
+	if err := f.store.PutFile(ctx, f.ownerID, f.petID, domain.DoseVaccine, v.ID, domain.VaccineFile{Kind: domain.VaccineFilePhoto, ContentType: "image/jpeg", Data: []byte{1}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -439,25 +439,25 @@ func TestForeignOwnerNotFound(t *testing.T) {
 					t.Fatalf("%s: %v", op, err)
 				}
 			}
-			_, err := f.store.Get(ctx, s.owner, s.pet, s.id)
+			_, err := f.store.Get(ctx, s.owner, s.pet, domain.DoseVaccine, s.id)
 			check("get", err)
 			edit := v
 			edit.OwnerID, edit.PetID, edit.ID = s.owner, s.pet, s.id
 			_, err = f.store.Update(ctx, edit, v.Version, f.loc, now)
 			check("update", err)
-			check("delete", f.store.Delete(ctx, s.owner, s.pet, s.id, f.loc, now))
-			check("put file", f.store.PutFile(ctx, s.owner, s.pet, s.id, domain.VaccineFile{Kind: domain.VaccineFileCertificate, ContentType: "application/pdf", Data: []byte("%PDF-")}))
-			_, err = f.store.GetFile(ctx, s.owner, s.pet, s.id, domain.VaccineFilePhoto)
+			check("delete", f.store.Delete(ctx, s.owner, s.pet, domain.DoseVaccine, s.id, f.loc, now))
+			check("put file", f.store.PutFile(ctx, s.owner, s.pet, domain.DoseVaccine, s.id, domain.VaccineFile{Kind: domain.VaccineFileCertificate, ContentType: "application/pdf", Data: []byte("%PDF-")}))
+			_, err = f.store.GetFile(ctx, s.owner, s.pet, domain.DoseVaccine, s.id, domain.VaccineFilePhoto)
 			check("get file", err)
-			check("delete file", f.store.DeleteFile(ctx, s.owner, s.pet, s.id, domain.VaccineFilePhoto))
+			check("delete file", f.store.DeleteFile(ctx, s.owner, s.pet, domain.DoseVaccine, s.id, domain.VaccineFilePhoto))
 		})
 	}
 
-	_, err := f.store.List(ctx, ownerB, f.petID)
+	_, err := f.store.List(ctx, ownerB, f.petID, domain.DoseVaccine)
 	if !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("list foreign: %v", err)
 	}
-	_, err = f.store.List(ctx, f.ownerID, "not-a-uuid")
+	_, err = f.store.List(ctx, f.ownerID, "not-a-uuid", domain.DoseVaccine)
 	if !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("list invalid: %v", err)
 	}
@@ -468,11 +468,11 @@ func TestForeignOwnerNotFound(t *testing.T) {
 	}
 
 	// The real owner still sees the untouched dose and its file.
-	got, err := f.store.Get(ctx, f.ownerID, f.petID, v.ID)
+	got, err := f.store.Get(ctx, f.ownerID, f.petID, domain.DoseVaccine, v.ID)
 	if err != nil || got.Version != v.Version || !got.HasPhoto {
 		t.Fatalf("owner get=%+v err=%v", got, err)
 	}
-	if empty, err := f.store.List(ctx, f.ownerID, otherPet); err != nil || len(empty) != 0 {
+	if empty, err := f.store.List(ctx, f.ownerID, otherPet, domain.DoseVaccine); err != nil || len(empty) != 0 {
 		t.Fatalf("other pet list=%v err=%v", empty, err)
 	}
 }
@@ -523,54 +523,54 @@ func TestFilesRoundTripAndCascade(t *testing.T) {
 	at := time.Date(2026, 6, 1, 15, 4, 5, 0, time.UTC)
 	photo := domain.VaccineFile{Kind: domain.VaccineFilePhoto, ContentType: "image/jpeg", Filename: "carnet.jpg", Data: []byte{0xff, 0xd8, 1, 2}, UpdatedAt: at}
 	cert := domain.VaccineFile{Kind: domain.VaccineFileCertificate, ContentType: "application/pdf", Filename: "certificado.pdf", Data: []byte("%PDF-1.7 test")}
-	if err := f.store.PutFile(ctx, f.ownerID, f.petID, v.ID, photo); err != nil {
+	if err := f.store.PutFile(ctx, f.ownerID, f.petID, domain.DoseVaccine, v.ID, photo); err != nil {
 		t.Fatal(err)
 	}
-	got, err := f.store.Get(ctx, f.ownerID, f.petID, v.ID)
+	got, err := f.store.Get(ctx, f.ownerID, f.petID, domain.DoseVaccine, v.ID)
 	if err != nil || !got.HasPhoto || got.HasCertificate || got.Version != v.Version {
 		t.Fatalf("after photo=%+v err=%v", got, err)
 	}
-	if _, err := f.store.GetFile(ctx, f.ownerID, f.petID, v.ID, domain.VaccineFileCertificate); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := f.store.GetFile(ctx, f.ownerID, f.petID, domain.DoseVaccine, v.ID, domain.VaccineFileCertificate); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("missing certificate: %v", err)
 	}
-	if err := f.store.PutFile(ctx, f.ownerID, f.petID, v.ID, cert); err != nil {
+	if err := f.store.PutFile(ctx, f.ownerID, f.petID, domain.DoseVaccine, v.ID, cert); err != nil {
 		t.Fatal(err)
 	}
-	read, err := f.store.GetFile(ctx, f.ownerID, f.petID, v.ID, domain.VaccineFilePhoto)
+	read, err := f.store.GetFile(ctx, f.ownerID, f.petID, domain.DoseVaccine, v.ID, domain.VaccineFilePhoto)
 	if err != nil || read.Kind != photo.Kind || read.ContentType != photo.ContentType || read.Filename != photo.Filename ||
 		!bytes.Equal(read.Data, photo.Data) || !read.UpdatedAt.Equal(at) {
 		t.Fatalf("photo=%+v err=%v", read, err)
 	}
-	readCert, err := f.store.GetFile(ctx, f.ownerID, f.petID, v.ID, domain.VaccineFileCertificate)
+	readCert, err := f.store.GetFile(ctx, f.ownerID, f.petID, domain.DoseVaccine, v.ID, domain.VaccineFileCertificate)
 	if err != nil || !bytes.Equal(readCert.Data, cert.Data) || readCert.Filename != cert.Filename || readCert.UpdatedAt.IsZero() {
 		t.Fatalf("certificate=%+v err=%v", readCert, err)
 	}
 
 	replaced := domain.VaccineFile{Kind: domain.VaccineFilePhoto, ContentType: "image/png", Filename: "nuevo.png", Data: []byte{0x89, 'P', 'N', 'G'}}
-	if err := f.store.PutFile(ctx, f.ownerID, f.petID, v.ID, replaced); err != nil {
+	if err := f.store.PutFile(ctx, f.ownerID, f.petID, domain.DoseVaccine, v.ID, replaced); err != nil {
 		t.Fatal(err)
 	}
-	read, err = f.store.GetFile(ctx, f.ownerID, f.petID, v.ID, domain.VaccineFilePhoto)
+	read, err = f.store.GetFile(ctx, f.ownerID, f.petID, domain.DoseVaccine, v.ID, domain.VaccineFilePhoto)
 	if err != nil || read.ContentType != "image/png" || read.Filename != "nuevo.png" || !bytes.Equal(read.Data, replaced.Data) {
 		t.Fatalf("replaced=%+v err=%v", read, err)
 	}
 
-	if err := f.store.DeleteFile(ctx, f.ownerID, f.petID, v.ID, domain.VaccineFilePhoto); err != nil {
+	if err := f.store.DeleteFile(ctx, f.ownerID, f.petID, domain.DoseVaccine, v.ID, domain.VaccineFilePhoto); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.DeleteFile(ctx, f.ownerID, f.petID, v.ID, domain.VaccineFilePhoto); !errors.Is(err, domain.ErrNotFound) {
+	if err := f.store.DeleteFile(ctx, f.ownerID, f.petID, domain.DoseVaccine, v.ID, domain.VaccineFilePhoto); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("delete twice: %v", err)
 	}
-	got, err = f.store.Get(ctx, f.ownerID, f.petID, v.ID)
+	got, err = f.store.Get(ctx, f.ownerID, f.petID, domain.DoseVaccine, v.ID)
 	if err != nil || got.HasPhoto || !got.HasCertificate || got.Version != v.Version {
 		t.Fatalf("after delete photo=%+v err=%v", got, err)
 	}
-	list, err := f.store.List(ctx, f.ownerID, f.petID)
+	list, err := f.store.List(ctx, f.ownerID, f.petID, domain.DoseVaccine)
 	if err != nil || len(list) != 1 || list[0].HasPhoto || !list[0].HasCertificate {
 		t.Fatalf("list=%+v err=%v", list, err)
 	}
 
-	if err := f.store.Delete(ctx, f.ownerID, f.petID, v.ID, f.loc, now); err != nil {
+	if err := f.store.Delete(ctx, f.ownerID, f.petID, domain.DoseVaccine, v.ID, f.loc, now); err != nil {
 		t.Fatal(err)
 	}
 	var files int
@@ -600,7 +600,7 @@ VALUES ($1::uuid, 'vaccine_due_soon', $2::uuid, $3::uuid)`, f.ownerID, f.petID, 
 	if err == nil || !strings.Contains(err.Error(), "notifications_kind_chk") {
 		t.Fatalf("unknown kind: %v", err)
 	}
-	if err := f.store.Delete(ctx, f.ownerID, f.petID, v.ID, f.loc, now); err != nil {
+	if err := f.store.Delete(ctx, f.ownerID, f.petID, domain.DoseVaccine, v.ID, f.loc, now); err != nil {
 		t.Fatal(err)
 	}
 	var n int

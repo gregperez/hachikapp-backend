@@ -11,10 +11,27 @@ import (
 // active vet access while verified, resolved by the same viewer check and
 // SharedPort query as the shared views; anything else is domain.ErrNotFound.
 // The doses stay the owner's (OwnerID is the pet's owner) and join the same
-// series, so reminders keep going to the owner.
+// series, so reminders keep going to the owner. Each dose kind checks its own
+// capabilities.
+
+// vetCapabilities are the policy capabilities a vet needs on each dose kind.
+type vetCapabilities struct {
+	view, register, editSigned access.Capability
+}
+
+var vetCapabilitiesByKind = map[domain.DoseKind]vetCapabilities{
+	domain.DoseVaccine:   {view: access.ViewVaccines, register: access.RegisterSignedVaccine, editSigned: access.EditSignedDoses},
+	domain.DoseDeworming: {view: access.ViewDewormings, register: access.RegisterSignedDeworming, editSigned: access.EditSignedDewormings},
+}
+
+// vetCaps returns the capabilities of the service's dose kind. An unknown
+// kind gets none, so vetPatient denies it.
+func (s *VaccineService) vetCaps() vetCapabilities {
+	return vetCapabilitiesByKind[s.kind.OrDefault()]
+}
 
 func (s *VaccineService) ListAsVet(ctx context.Context, vetID, petID string) ([]domain.VaccineView, error) {
-	pet, _, err := s.vetPatient(ctx, vetID, petID, access.ViewVaccines)
+	pet, _, err := s.vetPatient(ctx, vetID, petID, s.vetCaps().view)
 	if err != nil {
 		return nil, err
 	}
@@ -22,7 +39,7 @@ func (s *VaccineService) ListAsVet(ctx context.Context, vetID, petID string) ([]
 }
 
 func (s *VaccineService) CreateAsVet(ctx context.Context, vetID, petID string, in domain.VaccineInput) (domain.VaccineView, error) {
-	pet, profile, err := s.vetPatient(ctx, vetID, petID, access.RegisterSignedVaccine)
+	pet, profile, err := s.vetPatient(ctx, vetID, petID, s.vetCaps().register)
 	if err != nil {
 		return domain.VaccineView{}, err
 	}
@@ -66,7 +83,7 @@ func (s *VaccineService) DeleteAsVet(ctx context.Context, vetID, petID, id strin
 	if err != nil {
 		return err
 	}
-	return s.store.Delete(ctx, pet.OwnerID, petID, id, s.loc, s.now())
+	return s.store.Delete(ctx, pet.OwnerID, petID, s.kind, id, s.loc, s.now())
 }
 
 func (s *VaccineService) PutPhotoAsVet(ctx context.Context, vetID, petID, id string, data []byte, filename string) error {
@@ -81,7 +98,11 @@ func (s *VaccineService) PutPhotoAsVet(ctx context.Context, vetID, petID, id str
 	return s.putFile(ctx, pet.OwnerID, petID, id, f)
 }
 
+// PutCertificateAsVet is domain.ErrNotFound for dewormings, which have no certificate.
 func (s *VaccineService) PutCertificateAsVet(ctx context.Context, vetID, petID, id string, data []byte, filename string) error {
+	if !s.validFileKind(domain.VaccineFileCertificate) {
+		return domain.ErrNotFound
+	}
 	pet, _, err := s.ownSignedDose(ctx, vetID, petID, id)
 	if err != nil {
 		return err
@@ -95,25 +116,25 @@ func (s *VaccineService) PutCertificateAsVet(ctx context.Context, vetID, petID, 
 
 // GetFileAsVet serves a file of any dose of the pet: vets see every dose.
 func (s *VaccineService) GetFileAsVet(ctx context.Context, vetID, petID, id string, kind domain.VaccineFileKind) (domain.VaccineFile, error) {
-	pet, _, err := s.vetPatient(ctx, vetID, petID, access.ViewVaccines)
+	pet, _, err := s.vetPatient(ctx, vetID, petID, s.vetCaps().view)
 	if err != nil {
 		return domain.VaccineFile{}, err
 	}
-	if !isPetID(id) || !validKind(kind) {
+	if !isPetID(id) || !s.validFileKind(kind) {
 		return domain.VaccineFile{}, domain.ErrNotFound
 	}
-	return s.store.GetFile(ctx, pet.OwnerID, petID, id, kind)
+	return s.store.GetFile(ctx, pet.OwnerID, petID, s.kind, id, kind)
 }
 
 func (s *VaccineService) DeleteFileAsVet(ctx context.Context, vetID, petID, id string, kind domain.VaccineFileKind) error {
-	if !validKind(kind) {
+	if !s.validFileKind(kind) {
 		return domain.ErrNotFound
 	}
 	pet, _, err := s.ownSignedDose(ctx, vetID, petID, id)
 	if err != nil {
 		return err
 	}
-	return s.store.DeleteFile(ctx, pet.OwnerID, petID, id, kind)
+	return s.store.DeleteFile(ctx, pet.OwnerID, petID, s.kind, id, kind)
 }
 
 // vetPatient returns the pet and the caller's profile when the caller is a
@@ -142,14 +163,14 @@ func (s *VaccineService) vetPatient(ctx context.Context, vetID, petID string, ca
 // naming a dose of the pet signed by this vet, which it returns. Any other
 // dose is domain.ErrNotFound, never forbidden.
 func (s *VaccineService) ownSignedDose(ctx context.Context, vetID, petID, id string) (domain.Pet, domain.Vaccine, error) {
-	pet, _, err := s.vetPatient(ctx, vetID, petID, access.EditSignedDoses)
+	pet, _, err := s.vetPatient(ctx, vetID, petID, s.vetCaps().editSigned)
 	if err != nil {
 		return domain.Pet{}, domain.Vaccine{}, err
 	}
 	if !isPetID(id) {
 		return domain.Pet{}, domain.Vaccine{}, domain.ErrNotFound
 	}
-	v, err := s.store.Get(ctx, pet.OwnerID, petID, id)
+	v, err := s.store.Get(ctx, pet.OwnerID, petID, s.kind, id)
 	if err != nil {
 		return domain.Pet{}, domain.Vaccine{}, err
 	}

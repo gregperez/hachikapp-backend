@@ -18,6 +18,7 @@ type claimedReminder struct {
 	kind      domain.ReminderKind
 	fireAt    time.Time
 	vaccineID string
+	doseKind  domain.DoseKind
 	name      string
 	appliedOn time.Time
 	nextDueOn *time.Time
@@ -38,12 +39,12 @@ type claimedReminder struct {
 // A skipped reminder is simply picked up by the next cycle. The current flag double-checks in
 // SQL what recomputeSeries maintains: the dose is the latest of its series and
 // the fire date is next_due_on shifted by the reminder's offset (-7/0/+7 days)
-// in Santiago time.
-const claimDueSQL = `SELECT r.id::text, r.kind, r.fire_at, v.id::text, v.name, v.applied_on, v.next_due_on,
+// in Santiago time. A series is (pet, kind, series key).
+const claimDueSQL = `SELECT r.id::text, r.kind, r.fire_at, v.id::text, v.kind, v.name, v.applied_on, v.next_due_on,
        v.vet_name, v.place, p.id::text, p.name, p.owner_id::text,
        (v.next_due_on IS NOT NULL
         AND v.id = (SELECT l.id FROM public.pet_vaccines l
-                    WHERE l.pet_id = v.pet_id AND l.series_key = v.series_key
+                    WHERE l.pet_id = v.pet_id AND l.kind = v.kind AND l.series_key = v.series_key
                     ORDER BY l.applied_on DESC, l.created_at DESC, l.id DESC LIMIT 1)
         AND (r.fire_at AT TIME ZONE 'America/Santiago')::date =
             v.next_due_on + CASE r.kind WHEN 'due_soon' THEN -7 WHEN 'overdue' THEN 7 ELSE 0 END) AS current
@@ -55,16 +56,44 @@ ORDER BY r.fire_at, r.id
 LIMIT $2
 FOR UPDATE OF r, v SKIP LOCKED`
 
-func noticeKind(k domain.ReminderKind) (domain.NotificationKind, bool) {
-	switch k {
+// noticeKind is the notification kind of a reminder of a dose of that kind.
+func noticeKind(kind domain.DoseKind, rk domain.ReminderKind) (domain.NotificationKind, bool) {
+	var soon, due, overdue domain.NotificationKind
+	switch kind.OrDefault() {
+	case domain.DoseVaccine:
+		soon, due, overdue = domain.NotificationVaccineDueSoon, domain.NotificationVaccineDue, domain.NotificationVaccineOverdue
+	case domain.DoseDeworming:
+		soon, due, overdue = domain.NotificationDewormingDueSoon, domain.NotificationDewormingDue, domain.NotificationDewormingOverdue
+	default:
+		return "", false
+	}
+	switch rk {
 	case domain.ReminderDueSoon:
-		return domain.NotificationVaccineDueSoon, true
+		return soon, true
 	case domain.ReminderDueToday:
-		return domain.NotificationVaccineDue, true
+		return due, true
 	case domain.ReminderOverdue:
-		return domain.NotificationVaccineOverdue, true
+		return overdue, true
 	}
 	return "", false
+}
+
+// noticePayload is the payload of a reminder notice: a vaccine carries its
+// name as vaccineName, a deworming as productName.
+func noticePayload(c claimedReminder) domain.NotificationPayload {
+	p := domain.NotificationPayload{
+		PetName:   c.petName,
+		DueOn:     c.nextDueOn.Format("2006-01-02"),
+		AppliedOn: c.appliedOn.Format("2006-01-02"),
+		Place:     c.place,
+		VetName:   c.vetName,
+	}
+	if c.doseKind == domain.DoseDeworming {
+		p.ProductName = c.name
+	} else {
+		p.VaccineName = c.name
+	}
+	return p
 }
 
 // FireDue implements ports.VaccineReminderPort.
@@ -90,13 +119,14 @@ func (s *Store) FireDue(ctx context.Context, now time.Time, limit int, emailEnab
 	var claimed []claimedReminder
 	for rows.Next() {
 		var c claimedReminder
-		var kind string
-		if err := rows.Scan(&c.id, &kind, &c.fireAt, &c.vaccineID, &c.name, &c.appliedOn, &c.nextDueOn,
+		var kind, doseKind string
+		if err := rows.Scan(&c.id, &kind, &c.fireAt, &c.vaccineID, &doseKind, &c.name, &c.appliedOn, &c.nextDueOn,
 			&c.vetName, &c.place, &c.petID, &c.petName, &c.ownerID, &c.current); err != nil {
 			rows.Close()
 			return 0, 0, fmt.Errorf("scan vaccine reminder: %w", err)
 		}
 		c.kind = domain.ReminderKind(kind)
+		c.doseKind = domain.DoseKind(doseKind)
 		claimed = append(claimed, c)
 	}
 	rows.Close()
@@ -106,7 +136,7 @@ func (s *Store) FireDue(ctx context.Context, now time.Time, limit int, emailEnab
 
 	fired, cancelled := 0, 0
 	for _, c := range claimed {
-		nk, known := noticeKind(c.kind)
+		nk, known := noticeKind(c.doseKind, c.kind)
 		if !known || !c.current || c.fireAt.Before(now.Add(-staleAfter)) {
 			if _, err := tx.Exec(ctx, `UPDATE public.vaccine_reminders SET status = 'cancelled' WHERE id = $1::uuid`, c.id); err != nil {
 				return 0, 0, fmt.Errorf("cancel vaccine reminder %s: %w", c.id, err)
@@ -116,14 +146,7 @@ func (s *Store) FireDue(ctx context.Context, now time.Time, limit int, emailEnab
 		}
 		draft := domain.NotificationDraft{
 			UserID: c.ownerID, PetID: c.petID, VaccineID: c.vaccineID, Kind: nk, Email: emailEnabled,
-			Payload: domain.NotificationPayload{
-				PetName:     c.petName,
-				VaccineName: c.name,
-				DueOn:       c.nextDueOn.Format("2006-01-02"),
-				AppliedOn:   c.appliedOn.Format("2006-01-02"),
-				Place:       c.place,
-				VetName:     c.vetName,
-			},
+			Payload: noticePayload(c),
 		}
 		if err := notifystore.InsertEvent(ctx, tx, draft, "", "", now); err != nil {
 			return 0, 0, fmt.Errorf("notify vaccine reminder %s: %w", c.id, err)

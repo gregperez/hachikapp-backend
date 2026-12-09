@@ -107,8 +107,10 @@ type NotificationPayload struct {
 	Location      *ScanLocation      `json:"location,omitempty"`
 	Message       *TagMessageSummary `json:"message,omitempty"`
 	PhoneRevealed bool               `json:"phoneRevealed,omitempty"`
-	// Vaccine reminders. Dates are "YYYY-MM-DD" strings to avoid timezone drift.
+	// Vaccine and deworming reminders. Dates are "YYYY-MM-DD" strings to avoid
+	// timezone drift. A vaccine carries VaccineName, a deworming ProductName.
 	VaccineName string `json:"vaccineName,omitempty"`
+	ProductName string `json:"productName,omitempty"`
 	DueOn       string `json:"dueOn,omitempty"`
 	AppliedOn   string `json:"appliedOn,omitempty"`
 	Place       string `json:"place,omitempty"`
@@ -143,7 +145,7 @@ type NotificationDraft struct {
 	PetID  string
 	// TagID is empty for vaccine, access and walker comment notices.
 	TagID string
-	// VaccineID is set instead of TagID for vaccine reminders.
+	// VaccineID is set instead of TagID for vaccine and deworming reminders.
 	VaccineID string
 	Kind      NotificationKind
 	Payload   NotificationPayload

@@ -1,5 +1,6 @@
-// Package vaccinestore implements the vaccine dose port on PostgreSQL: doses,
-// their photo/certificate files and the reminders of each vaccine series.
+// Package vaccinestore implements the dose port on PostgreSQL: vaccine and
+// deworming doses (pet_vaccines.kind), their photo/certificate files and the
+// reminders of each series. The tables keep their historical vaccine names.
 package vaccinestore
 
 import (
@@ -21,7 +22,7 @@ const (
 	vaccineColumns = `v.id::text, v.pet_id::text, v.owner_id::text, v.name, v.series_key, v.applied_on,
 v.period_kind, v.period_value, v.next_due_on, v.next_due_manual, v.vet_name, v.place,
 v.has_photo, v.has_certificate, coalesce(v.recorded_by::text, ''), v.recorded_by_label,
-v.version, v.created_at, v.updated_at`
+v.version, v.created_at, v.updated_at, v.kind`
 )
 
 // Store persists vaccine doses, files and reminders.
@@ -35,13 +36,13 @@ func New(db *database.PostgresPgx) *Store {
 
 var _ ports.VaccinePort = (*Store)(nil)
 
-func (s *Store) List(ctx context.Context, ownerID, petID string) ([]domain.Vaccine, error) {
+func (s *Store) List(ctx context.Context, ownerID, petID string, kind domain.DoseKind) ([]domain.Vaccine, error) {
 	rows, err := s.db.Query(ctx, `SELECT `+vaccineColumns+`
 FROM public.pet_vaccines v
 JOIN public.pets p ON p.id = v.pet_id
-WHERE v.pet_id = $1::uuid AND p.owner_id = $2::uuid
+WHERE v.pet_id = $1::uuid AND p.owner_id = $2::uuid AND v.kind = $3
 ORDER BY v.applied_on DESC, v.created_at DESC, v.id DESC
-LIMIT $3`, petID, ownerID, domain.MaxVaccinesPerPet)
+LIMIT $4`, petID, ownerID, string(kind.OrDefault()), domain.MaxDosesPerPetKind)
 	if err != nil {
 		return nil, mapErr("list vaccines", err)
 	}
@@ -71,11 +72,11 @@ LIMIT $3`, petID, ownerID, domain.MaxVaccinesPerPet)
 	return vaccines, nil
 }
 
-func (s *Store) Get(ctx context.Context, ownerID, petID, id string) (domain.Vaccine, error) {
+func (s *Store) Get(ctx context.Context, ownerID, petID string, kind domain.DoseKind, id string) (domain.Vaccine, error) {
 	v, err := scanVaccine(s.db.QueryRow(ctx, `SELECT `+vaccineColumns+`
 FROM public.pet_vaccines v
 JOIN public.pets p ON p.id = v.pet_id
-WHERE v.id = $1::uuid AND v.pet_id = $2::uuid AND p.owner_id = $3::uuid`, id, petID, ownerID))
+WHERE v.id = $1::uuid AND v.pet_id = $2::uuid AND p.owner_id = $3::uuid AND v.kind = $4`, id, petID, ownerID, string(kind.OrDefault())))
 	if err != nil {
 		return domain.Vaccine{}, mapErr("get vaccine", err)
 	}
@@ -84,29 +85,31 @@ WHERE v.id = $1::uuid AND v.pet_id = $2::uuid AND p.owner_id = $3::uuid`, id, pe
 
 func (s *Store) Create(ctx context.Context, v domain.Vaccine, loc *time.Location, now time.Time) (domain.Vaccine, error) {
 	var created domain.Vaccine
+	kind := v.Kind.OrDefault()
 	err := s.inTx(ctx, "create vaccine", func(tx database.Transaction) error {
 		if err := lockPet(ctx, tx, v.OwnerID, v.PetID); err != nil {
 			return err
 		}
 		var count int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM public.pet_vaccines WHERE pet_id = $1::uuid`, v.PetID).Scan(&count); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM public.pet_vaccines WHERE pet_id = $1::uuid AND kind = $2`,
+			v.PetID, string(kind)).Scan(&count); err != nil {
 			return err
 		}
-		if count >= domain.MaxVaccinesPerPet {
-			return domain.ErrVaccineLimitReached
+		if count >= domain.MaxDosesPerPetKind {
+			return limitErr(kind)
 		}
 		var err error
 		created, err = scanVaccine(tx.QueryRow(ctx, `INSERT INTO public.pet_vaccines AS v (
     pet_id, owner_id, name, series_key, applied_on, period_kind, period_value,
-    next_due_on, next_due_manual, vet_name, place, recorded_by, recorded_by_label
-) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULLIF($12, '')::uuid, $13)
+    next_due_on, next_due_manual, vet_name, place, recorded_by, recorded_by_label, kind
+) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULLIF($12, '')::uuid, $13, $14)
 RETURNING `+vaccineColumns,
 			v.PetID, v.OwnerID, v.Name, v.SeriesKey, v.AppliedOn, string(v.PeriodKind), v.PeriodValue,
-			v.NextDueOn, v.NextDueManual, v.VetName, v.Place, v.RecordedBy, v.RecordedByLabel))
+			v.NextDueOn, v.NextDueManual, v.VetName, v.Place, v.RecordedBy, v.RecordedByLabel, string(kind)))
 		if err != nil {
 			return err
 		}
-		return recomputeSeries(ctx, tx, v.PetID, created.SeriesKey, loc, now)
+		return recomputeSeries(ctx, tx, v.PetID, kind, created.SeriesKey, loc, now)
 	})
 	if err != nil {
 		return domain.Vaccine{}, err
@@ -116,6 +119,7 @@ RETURNING `+vaccineColumns,
 
 func (s *Store) Update(ctx context.Context, v domain.Vaccine, expectedVersion int64, loc *time.Location, now time.Time) (domain.Vaccine, error) {
 	var updated domain.Vaccine
+	kind := v.Kind.OrDefault()
 	err := s.inTx(ctx, "update vaccine", func(tx database.Transaction) error {
 		if err := lockPet(ctx, tx, v.OwnerID, v.PetID); err != nil {
 			return err
@@ -127,8 +131,8 @@ func (s *Store) Update(ctx context.Context, v domain.Vaccine, expectedVersion in
 		)
 		if err := tx.QueryRow(ctx, `SELECT series_key, version, coalesce(recorded_by::text, ''), recorded_by_label
 FROM public.pet_vaccines
-WHERE id = $1::uuid AND pet_id = $2::uuid
-FOR UPDATE`, v.ID, v.PetID).Scan(&previousKey, &version, &stored.RecordedBy, &stored.RecordedByLabel); err != nil {
+WHERE id = $1::uuid AND pet_id = $2::uuid AND kind = $3
+FOR UPDATE`, v.ID, v.PetID, string(kind)).Scan(&previousKey, &version, &stored.RecordedBy, &stored.RecordedByLabel); err != nil {
 			return err
 		}
 		switch {
@@ -152,11 +156,11 @@ RETURNING `+vaccineColumns,
 		if err != nil {
 			return err
 		}
-		if err := recomputeSeries(ctx, tx, v.PetID, updated.SeriesKey, loc, now); err != nil {
+		if err := recomputeSeries(ctx, tx, v.PetID, kind, updated.SeriesKey, loc, now); err != nil {
 			return err
 		}
 		if previousKey != updated.SeriesKey {
-			return recomputeSeries(ctx, tx, v.PetID, previousKey, loc, now)
+			return recomputeSeries(ctx, tx, v.PetID, kind, previousKey, loc, now)
 		}
 		return nil
 	})
@@ -166,21 +170,30 @@ RETURNING `+vaccineColumns,
 	return updated, nil
 }
 
-func (s *Store) Delete(ctx context.Context, ownerID, petID, id string, loc *time.Location, now time.Time) error {
+func (s *Store) Delete(ctx context.Context, ownerID, petID string, kind domain.DoseKind, id string, loc *time.Location, now time.Time) error {
+	kind = kind.OrDefault()
 	return s.inTx(ctx, "delete vaccine", func(tx database.Transaction) error {
 		if err := lockPet(ctx, tx, ownerID, petID); err != nil {
 			return err
 		}
 		var seriesKey string
-		if err := tx.QueryRow(ctx, `DELETE FROM public.pet_vaccines WHERE id = $1::uuid AND pet_id = $2::uuid
-RETURNING series_key`, id, petID).Scan(&seriesKey); err != nil {
+		if err := tx.QueryRow(ctx, `DELETE FROM public.pet_vaccines WHERE id = $1::uuid AND pet_id = $2::uuid AND kind = $3
+RETURNING series_key`, id, petID, string(kind)).Scan(&seriesKey); err != nil {
 			return err
 		}
-		return recomputeSeries(ctx, tx, petID, seriesKey, loc, now)
+		return recomputeSeries(ctx, tx, petID, kind, seriesKey, loc, now)
 	})
 }
 
-// lockPet serializes every vaccine write of one pet and checks ownership.
+// limitErr is the limit error of the dose kind.
+func limitErr(kind domain.DoseKind) error {
+	if kind == domain.DoseDeworming {
+		return domain.ErrDewormingLimitReached
+	}
+	return domain.ErrVaccineLimitReached
+}
+
+// lockPet serializes every dose write of one pet and checks ownership.
 // FOR NO KEY UPDATE conflicts with itself but not with the KEY SHARE locks
 // taken by foreign-key inserts into other tables (tags, scans, ...).
 func lockPet(ctx context.Context, tx database.DBTX, ownerID, petID string) error {
@@ -217,7 +230,7 @@ func mapErr(op string, err error) error {
 	var pgErr *pgconn.PgError
 	switch {
 	case errors.Is(err, domain.ErrNotFound), errors.Is(err, domain.ErrStaleVersion), errors.Is(err, domain.ErrVaccineLimitReached),
-		errors.Is(err, domain.ErrVaccineLocked):
+		errors.Is(err, domain.ErrDewormingLimitReached), errors.Is(err, domain.ErrVaccineLocked):
 		return err
 	case errors.Is(err, pgx.ErrNoRows):
 		return domain.ErrNotFound
@@ -229,15 +242,17 @@ func mapErr(op string, err error) error {
 
 func scanVaccine(row pgx.Row) (domain.Vaccine, error) {
 	var (
-		v    domain.Vaccine
-		kind string
+		v                    domain.Vaccine
+		periodKind, doseKind string
 	)
 	if err := row.Scan(&v.ID, &v.PetID, &v.OwnerID, &v.Name, &v.SeriesKey, &v.AppliedOn,
-		&kind, &v.PeriodValue, &v.NextDueOn, &v.NextDueManual, &v.VetName, &v.Place,
-		&v.HasPhoto, &v.HasCertificate, &v.RecordedBy, &v.RecordedByLabel, &v.Version, &v.CreatedAt, &v.UpdatedAt); err != nil {
+		&periodKind, &v.PeriodValue, &v.NextDueOn, &v.NextDueManual, &v.VetName, &v.Place,
+		&v.HasPhoto, &v.HasCertificate, &v.RecordedBy, &v.RecordedByLabel, &v.Version, &v.CreatedAt, &v.UpdatedAt,
+		&doseKind); err != nil {
 		return domain.Vaccine{}, err
 	}
-	v.PeriodKind = domain.VaccinePeriodKind(kind)
+	v.PeriodKind = domain.VaccinePeriodKind(periodKind)
+	v.Kind = domain.DoseKind(doseKind)
 	v.AppliedOn = v.AppliedOn.UTC()
 	if v.NextDueOn != nil {
 		due := v.NextDueOn.UTC()
