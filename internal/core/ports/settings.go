@@ -21,3 +21,9 @@ type SettingsAuditor interface {
 type NoopSettingsAuditor struct{}
 
 func (NoopSettingsAuditor) SettingsChange(context.Context, string, []string) {}
+
+// SignupSwitch tells whether public signup is open right now. It is asked on
+// every request, so an admin's change in Ajustes applies without a restart.
+type SignupSwitch interface {
+	SignupEnabled(ctx context.Context) bool
+}

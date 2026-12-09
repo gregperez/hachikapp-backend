@@ -1971,8 +1971,8 @@ paths:
       - application/json
       description: 'No login. Emails a single-use link <frontend>/restablecer/<token>
         (1 h) when the email belongs to an active account; the answer is the same
-        202 for any email. Works whatever SIGNUP_ENABLED says. Rate limited: 5/hour
-        per IP (429); 3/hour per email (still 202, nothing sent).'
+        202 for any email. Works whether public signup is on or off. Rate limited:
+        5/hour per IP (429); 3/hour per email (still 202, nothing sent).'
       parameters:
       - description: Email
         in: body
@@ -2296,8 +2296,9 @@ paths:
       - application/json
       description: 'No login. Emails a new verification link when the email has an
         account pending its verification (at most one per minute); the answer is the
-        same 202 for any email. 404 while SIGNUP_ENABLED is off. Rate limited: 5/hour
-        per IP (429); 3/hour per email (still 202, nothing sent).'
+        same 202 for any email. 404 while public signup is off (Ajustes; SIGNUP_ENABLED
+        is only the default). Rate limited: 5/hour per IP (429); 3/hour per email
+        (still 202, nothing sent).'
       parameters:
       - description: Email
         in: body
@@ -2339,8 +2340,8 @@ paths:
         (from the link <frontend>/restablecer/<token>; the token goes in the body)
         and closes all its sessions. Unknown, used, expired or revoked tokens, and
         accounts no longer active, get the same 404; a password outside the policy
-        gets 422 and the link keeps working. Works whatever SIGNUP_ENABLED says. Rate
-        limited per IP (20/hour).
+        gets 422 and the link keeps working. Works whether public signup is on or
+        off. Rate limited per IP (20/hour).
       parameters:
       - description: Reset token and new password
         in: body
@@ -2378,8 +2379,9 @@ paths:
         email verification and emails a single-use link <frontend>/verificar/<token>
         (24 h). The answer is the same 202 whether or not the email already has an
         account (an existing one gets an "account exists" notice or, while pending,
-        a new link). 404 while SIGNUP_ENABLED is off. Rate limited: 5/hour per IP
-        (429); 3/hour per email (still 202, nothing sent).'
+        a new link). 404 while public signup is off (Ajustes; SIGNUP_ENABLED is only
+        the default). Rate limited: 5/hour per IP (429); 3/hour per email (still 202,
+        nothing sent).'
       parameters:
       - description: New account
         in: body
@@ -2420,8 +2422,8 @@ paths:
       description: No login. Activates the account of a verification token (from the
         link <frontend>/verificar/<token>; the token goes in the body, never in the
         URL). Unknown, used, expired or revoked tokens, and accounts an administrator
-        deactivated, get the same 404. 404 while SIGNUP_ENABLED is off. Rate limited
-        per IP (20/hour).
+        deactivated, get the same 404. 404 while public signup is off (Ajustes; SIGNUP_ENABLED
+        is only the default). Rate limited per IP (20/hour).
       parameters:
       - description: Verification token
         in: body

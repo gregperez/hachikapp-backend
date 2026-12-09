@@ -608,7 +608,7 @@
         },
         "/v1/auth/forgot-password": {
             "post": {
-                "description": "No login. Emails a single-use link \u003cfrontend\u003e/restablecer/\u003ctoken\u003e (1 h) when the email belongs to an active account; the answer is the same 202 for any email. Works whatever SIGNUP_ENABLED says. Rate limited: 5/hour per IP (429); 3/hour per email (still 202, nothing sent).",
+                "description": "No login. Emails a single-use link \u003cfrontend\u003e/restablecer/\u003ctoken\u003e (1 h) when the email belongs to an active account; the answer is the same 202 for any email. Works whether public signup is on or off. Rate limited: 5/hour per IP (429); 3/hour per email (still 202, nothing sent).",
                 "consumes": [
                     "application/json"
                 ],
@@ -1108,7 +1108,7 @@
         },
         "/v1/auth/resend-verification": {
             "post": {
-                "description": "No login. Emails a new verification link when the email has an account pending its verification (at most one per minute); the answer is the same 202 for any email. 404 while SIGNUP_ENABLED is off. Rate limited: 5/hour per IP (429); 3/hour per email (still 202, nothing sent).",
+                "description": "No login. Emails a new verification link when the email has an account pending its verification (at most one per minute); the answer is the same 202 for any email. 404 while public signup is off (Ajustes; SIGNUP_ENABLED is only the default). Rate limited: 5/hour per IP (429); 3/hour per email (still 202, nothing sent).",
                 "consumes": [
                     "application/json"
                 ],
@@ -1166,7 +1166,7 @@
         },
         "/v1/auth/reset-password": {
             "post": {
-                "description": "No login. Sets the password of the active account of a reset token (from the link \u003cfrontend\u003e/restablecer/\u003ctoken\u003e; the token goes in the body) and closes all its sessions. Unknown, used, expired or revoked tokens, and accounts no longer active, get the same 404; a password outside the policy gets 422 and the link keeps working. Works whatever SIGNUP_ENABLED says. Rate limited per IP (20/hour).",
+                "description": "No login. Sets the password of the active account of a reset token (from the link \u003cfrontend\u003e/restablecer/\u003ctoken\u003e; the token goes in the body) and closes all its sessions. Unknown, used, expired or revoked tokens, and accounts no longer active, get the same 404; a password outside the policy gets 422 and the link keeps working. Works whether public signup is on or off. Rate limited per IP (20/hour).",
                 "consumes": [
                     "application/json"
                 ],
@@ -1218,7 +1218,7 @@
         },
         "/v1/auth/signup": {
             "post": {
-                "description": "No login. Creates an owner, vet or walker account pending its email verification and emails a single-use link \u003cfrontend\u003e/verificar/\u003ctoken\u003e (24 h). The answer is the same 202 whether or not the email already has an account (an existing one gets an \"account exists\" notice or, while pending, a new link). 404 while SIGNUP_ENABLED is off. Rate limited: 5/hour per IP (429); 3/hour per email (still 202, nothing sent).",
+                "description": "No login. Creates an owner, vet or walker account pending its email verification and emails a single-use link \u003cfrontend\u003e/verificar/\u003ctoken\u003e (24 h). The answer is the same 202 whether or not the email already has an account (an existing one gets an \"account exists\" notice or, while pending, a new link). 404 while public signup is off (Ajustes; SIGNUP_ENABLED is only the default). Rate limited: 5/hour per IP (429); 3/hour per email (still 202, nothing sent).",
                 "consumes": [
                     "application/json"
                 ],
@@ -1276,7 +1276,7 @@
         },
         "/v1/auth/verify-email": {
             "post": {
-                "description": "No login. Activates the account of a verification token (from the link \u003cfrontend\u003e/verificar/\u003ctoken\u003e; the token goes in the body, never in the URL). Unknown, used, expired or revoked tokens, and accounts an administrator deactivated, get the same 404. 404 while SIGNUP_ENABLED is off. Rate limited per IP (20/hour).",
+                "description": "No login. Activates the account of a verification token (from the link \u003cfrontend\u003e/verificar/\u003ctoken\u003e; the token goes in the body, never in the URL). Unknown, used, expired or revoked tokens, and accounts an administrator deactivated, get the same 404. 404 while public signup is off (Ajustes; SIGNUP_ENABLED is only the default). Rate limited per IP (20/hour).",
                 "consumes": [
                     "application/json"
                 ],
