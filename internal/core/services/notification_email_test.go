@@ -369,3 +369,72 @@ func TestNotificationKindsSendingEmail(t *testing.T) {
 		t.Error("walker_comment must be bell only")
 	}
 }
+
+func dewormingDelivery(kind domain.NotificationKind) domain.Delivery {
+	d := vaccineDelivery(kind)
+	d.Notification.Payload.VaccineName = ""
+	d.Notification.Payload.ProductName = "Antiparasitario interno"
+	return d
+}
+
+func TestRenderDewormingEmails(t *testing.T) {
+	cases := []struct {
+		kind    domain.NotificationKind
+		subject string
+		main    string
+	}{
+		{domain.NotificationDewormingDueSoon, "Luna: en 7 días le toca desparasitar (Antiparasitario interno)",
+			"En 7 días, el 15 de marzo de 2027, le toca desparasitar a Luna con Antiparasitario interno."},
+		{domain.NotificationDewormingDue, "Luna: hoy le toca desparasitar (Antiparasitario interno)",
+			"Hoy, 15 de marzo de 2027, le toca desparasitar a Luna con Antiparasitario interno."},
+		{domain.NotificationDewormingOverdue, "Luna: la desparasitación (Antiparasitario interno) está pendiente",
+			"La desparasitación de Luna con Antiparasitario interno estaba programada para el 15 de marzo de 2027 y aún no registras la siguiente."},
+	}
+	for _, tc := range cases {
+		m := RenderNotificationEmail(dewormingDelivery(tc.kind), "https://app.hachikapp.cl", santiago(t))
+		if m.Subject != tc.subject {
+			t.Fatalf("%s subject = %q", tc.kind, m.Subject)
+		}
+		if m.To != "ana@example.com" {
+			t.Fatalf("%s to = %q", tc.kind, m.To)
+		}
+		for name, body := range map[string]string{"text": m.Text, "html": m.HTML} {
+			for _, want := range []string{
+				"Hola Ana:", tc.main, "Última aplicación: 15 de marzo de 2026 en Clínica Sur con Dra. Rojas",
+				"Ver desparasitantes", "https://app.hachikapp.cl/dashboard/pets/pet-9#desparasitantes",
+			} {
+				if !strings.Contains(body, want) {
+					t.Errorf("%s %s missing %q in:\n%s", tc.kind, name, want, body)
+				}
+			}
+			for _, bad := range []string{"vacuna", "Vacuna", "#vacunas", "escane", "Si fuiste tú"} {
+				if strings.Contains(body, bad) {
+					t.Errorf("%s %s should not contain %q:\n%s", tc.kind, name, bad, body)
+				}
+			}
+		}
+	}
+}
+
+func TestRenderDewormingEmailEscapedAndOptional(t *testing.T) {
+	d := dewormingDelivery(domain.NotificationDewormingDue)
+	d.Notification.Payload.AppliedOn = ""
+	d.Notification.Payload.ProductName = "<script>alert(1)</script>"
+	m := RenderNotificationEmail(d, "https://app.hachikapp.cl", nil)
+	if strings.Contains(m.HTML, "<script>") {
+		t.Fatalf("html not escaped: %s", m.HTML)
+	}
+	if strings.Contains(m.Text, "Última aplicación") || strings.Contains(m.HTML, "Última aplicación") {
+		t.Fatalf("unexpected last application line: %s", m.Text)
+	}
+}
+
+func TestDewormingNotificationKindsSendEmail(t *testing.T) {
+	for _, k := range []domain.NotificationKind{
+		domain.NotificationDewormingDueSoon, domain.NotificationDewormingDue, domain.NotificationDewormingOverdue,
+	} {
+		if !k.SendsEmail() {
+			t.Errorf("%s must send email", k)
+		}
+	}
+}

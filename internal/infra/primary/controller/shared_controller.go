@@ -23,6 +23,7 @@ type SharedController struct {
 	authorization authBaseCore.AuthorizationUseCase[domain.User, *ginadapter.Context]
 	shared        core.SharedUseCase
 	vaccines      core.VetVaccineUseCase
+	dewormings    core.VetVaccineUseCase
 	r             *gin.Engine
 }
 
@@ -34,9 +35,17 @@ func NewSharedController(
 	return &SharedController{authorization: authorization, shared: shared, r: r}
 }
 
-// WithVaccines adds the routes of the doses vets sign on their patients.
+// WithVaccines adds the routes of the vaccine doses vets sign on their patients.
 func (sc *SharedController) WithVaccines(vaccines core.VetVaccineUseCase) *SharedController {
 	sc.vaccines = vaccines
+	return sc
+}
+
+// WithDewormings adds the routes of the dewormings vets sign on their
+// patients (/v1/shared/pets/{id}/dewormings, photo only). uc must be the
+// deworming use case.
+func (sc *SharedController) WithDewormings(uc core.VetVaccineUseCase) *SharedController {
+	sc.dewormings = uc
 	return sc
 }
 
@@ -52,7 +61,10 @@ func (sc *SharedController) RunController() {
 		shared.GET("/:id/photo", sc.GetPhoto())
 		shared.POST("/:id/comments", sc.AddComment())
 		if sc.vaccines != nil {
-			sc.registerVaccineRoutes(shared)
+			sc.registerDoseRoutes(shared, sc.vaccines, vaccineRoutes)
+		}
+		if sc.dewormings != nil {
+			sc.registerDoseRoutes(shared, sc.dewormings, dewormingRoutes)
 		}
 	}
 	owner := sc.r.Group("/v1/pets/:id/comments")

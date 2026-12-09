@@ -1,6 +1,8 @@
 package vaccines
 
-// VaccineResponse is one applied vaccine dose. Locked is true for a dose
+// VaccineResponse is one applied vaccine dose or deworming (the deworming
+// routes answer with the same shape; Name is the product, periodKind is never
+// single and hasCertificate is always false). Locked is true for a dose
 // signed by a vet: its owner cannot change or delete it, nor its files.
 // RecordedByLabel is the signature copied when the vet signed it. Vets get
 // their own whitelist DTO (dto/outputs/shared.VaccineResponse).

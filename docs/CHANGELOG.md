@@ -4,6 +4,33 @@
 
 ### Added
 
+- Deworming records ("Sección de desparasitantes"). Migration `000027` adds
+  `pet_vaccines.kind` (`vaccine` | `deworming`); existing rows stay vaccines
+  and the historical table names are kept.
+  - Owner routes under `/v1/pets/{id}/dewormings`: `GET`, `POST`,
+    `PUT/DELETE /{did}`, `PUT/GET/DELETE /{did}/photo` and
+    `GET /{did}/calendar.ics` ("Desparasitar a {pet}: {product}", its own
+    `UID` and PRODID, the vaccine alarms). No certificate routes.
+    `periodKind` is `weeks`, `months` or `yearly`; `single` is a 422. At most
+    200 dewormings per pet (409 "The pet already has 200 deworming
+    records"), counted apart from vaccines.
+  - Vet routes under `/v1/shared/pets/{id}/dewormings` (list, create, edit
+    and delete signed dewormings, photo), same rules and whitelist DTO as the
+    vet's vaccine routes. A deworming signed by a vet is locked for its owner
+    (409 `VACCINE_LOCKED`).
+  - Vaccine and deworming routes never mix: `GET .../vaccines` returns no
+    dewormings and a deworming id on a vaccine route is 404 (and the other
+    way round).
+  - Notices `deworming_due_soon`, `deworming_due` and `deworming_overdue`
+    (payload `productName`), by email and in the bell. The email links
+    `{PUBLIC_BASE_URL}/dashboard/pets/{petId}#desparasitantes` ("Ver
+    desparasitantes").
+  - Notices: dewormings with a cycle of 4 weeks or less (1 month counts as
+    4 weeks) skip the 7-days-before notice; they get only the same-day and
+    the 7-days-after ones. Vaccines keep the three.
+  - Deploy the backend before the frontend: the frontend's deworming section
+    needs these routes and notice kinds.
+
 - Configurable minimum password length in Ajustes ("Largo mínimo de
   contraseña"). Migration `000026` (nullable
   `app_settings.password_min_length`, CHECK 8 to 64; `NULL` means the

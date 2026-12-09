@@ -28,7 +28,7 @@ type emailView struct {
 	LocationLine string
 
 	// Simple selects the short layout (Main, optional LastDose and Tip) used by
-	// vaccine reminders, access notices and account emails. An empty PetURL
+	// vaccine and deworming reminders, access notices and account emails. An empty PetURL
 	// omits the button.
 	Simple   bool
 	Main     string
@@ -82,6 +82,12 @@ func emailSubject(kind domain.NotificationKind, p domain.NotificationPayload) st
 		return pet + ": hoy le toca la vacuna " + vaccine
 	case domain.NotificationVaccineOverdue:
 		return pet + ": la vacuna " + vaccine + " está pendiente"
+	case domain.NotificationDewormingDueSoon:
+		return pet + ": en 7 días le toca desparasitar (" + p.ProductName + ")"
+	case domain.NotificationDewormingDue:
+		return pet + ": hoy le toca desparasitar (" + p.ProductName + ")"
+	case domain.NotificationDewormingOverdue:
+		return pet + ": la desparasitación (" + p.ProductName + ") está pendiente"
 	case domain.NotificationFinderMessage:
 		return pet + ": te dejaron un mensaje"
 	case domain.NotificationLocationShared:
@@ -110,6 +116,8 @@ func RenderNotificationEmail(d domain.Delivery, baseURL string, loc *time.Locati
 	switch {
 	case d.Notification.Kind.IsVaccine():
 		return renderVaccineEmail(d, baseURL)
+	case d.Notification.Kind.IsDeworming():
+		return renderDewormingEmail(d, baseURL)
 	case d.Notification.Kind == domain.NotificationAccessRequested, d.Notification.Kind == domain.NotificationAccessDecided:
 		return renderAccessEmail(d, baseURL)
 	}
@@ -267,6 +275,48 @@ func renderVaccineEmail(d domain.Delivery, baseURL string) domain.Email {
 		ButtonLabel: "Ver vacunas",
 	}
 	return assembleEmail(d, v, renderSimpleText(v))
+}
+
+// renderDewormingEmail is the vaccine reminder's twin for a deworming: it
+// names the product and links the pet's #desparasitantes section.
+func renderDewormingEmail(d domain.Delivery, baseURL string) domain.Email {
+	p := d.Notification.Payload
+	due := longDateES(p.DueOn)
+	var main string
+	switch d.Notification.Kind {
+	case domain.NotificationDewormingDueSoon:
+		main = fmt.Sprintf("En 7 días, el %s, le toca desparasitar a %s con %s.", due, p.PetName, p.ProductName)
+	case domain.NotificationDewormingDue:
+		main = fmt.Sprintf("Hoy, %s, le toca desparasitar a %s con %s.", due, p.PetName, p.ProductName)
+	default:
+		main = fmt.Sprintf("La desparasitación de %s con %s estaba programada para el %s y aún no registras la siguiente.", p.PetName, p.ProductName, due)
+	}
+	v := emailView{
+		Greeting:    greetingFor(d.OwnerName),
+		Simple:      true,
+		Main:        main,
+		LastDose:    lastApplication(p),
+		Tip:         "Cuando la apliques, regístrala en su ficha para que te avisemos de la siguiente.",
+		PetURL:      baseURL + "/dashboard/pets/" + d.Notification.PetID + "#desparasitantes",
+		ButtonLabel: "Ver desparasitantes",
+	}
+	return assembleEmail(d, v, renderSimpleText(v))
+}
+
+// lastApplication is the "Última aplicación" line of a deworming reminder,
+// empty without an application date.
+func lastApplication(p domain.NotificationPayload) string {
+	if p.AppliedOn == "" {
+		return ""
+	}
+	last := "Última aplicación: " + longDateES(p.AppliedOn)
+	if p.Place != "" {
+		last += " en " + p.Place
+	}
+	if p.VetName != "" {
+		last += " con " + p.VetName
+	}
+	return last
 }
 
 // renderAccessEmail tells an owner about a vet's request (with the vet's name

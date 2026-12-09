@@ -409,11 +409,32 @@ func TestBootstrap_RegistersAccessAndSharedControllers(t *testing.T) {
 		"DELETE /v1/shared/pets/:id/vaccines/:vid",
 		"PUT /v1/shared/pets/:id/vaccines/:vid/photo",
 		"PUT /v1/shared/pets/:id/vaccines/:vid/certificate",
+		// deworming routes, owner and vet, without certificate
+		"GET /v1/pets/:id/dewormings",
+		"POST /v1/pets/:id/dewormings",
+		"PUT /v1/pets/:id/dewormings/:did",
+		"DELETE /v1/pets/:id/dewormings/:did",
+		"PUT /v1/pets/:id/dewormings/:did/photo",
+		"GET /v1/pets/:id/dewormings/:did/photo",
+		"DELETE /v1/pets/:id/dewormings/:did/photo",
+		"GET /v1/pets/:id/dewormings/:did/calendar.ics",
+		"GET /v1/shared/pets/:id/dewormings",
+		"POST /v1/shared/pets/:id/dewormings",
+		"PUT /v1/shared/pets/:id/dewormings/:did",
+		"DELETE /v1/shared/pets/:id/dewormings/:did",
+		"PUT /v1/shared/pets/:id/dewormings/:did/photo",
+		"GET /v1/shared/pets/:id/dewormings/:did/photo",
+		"DELETE /v1/shared/pets/:id/dewormings/:did/photo",
 		// invitation controller
 		"POST /v1/invitations/accept",
 	} {
 		if !registered[want] {
 			t.Errorf("route %q is not registered by the composition root", want)
+		}
+	}
+	for route := range registered {
+		if strings.Contains(route, "/dewormings/") && strings.HasSuffix(route, "/certificate") {
+			t.Errorf("deworming certificate route %q must not exist", route)
 		}
 	}
 }

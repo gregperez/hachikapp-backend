@@ -68,6 +68,13 @@ func TestOpenAPIContract(t *testing.T) {
 		"/v1/pets/{id}/vaccines/{vid}/photo",
 		"/v1/pets/{id}/vaccines/{vid}/certificate",
 		"/v1/pets/{id}/vaccines/{vid}/calendar.ics",
+		"/v1/pets/{id}/dewormings",
+		"/v1/pets/{id}/dewormings/{did}",
+		"/v1/pets/{id}/dewormings/{did}/photo",
+		"/v1/pets/{id}/dewormings/{did}/calendar.ics",
+		"/v1/shared/pets/{id}/dewormings",
+		"/v1/shared/pets/{id}/dewormings/{did}",
+		"/v1/shared/pets/{id}/dewormings/{did}/photo",
 		"/v1/pets/{id}/tags",
 		"/v1/pets/{id}/tags/{tagId}/disable",
 		"/v1/pets/{id}/scans",
@@ -89,6 +96,12 @@ func TestOpenAPIContract(t *testing.T) {
 	for _, p := range required {
 		if _, ok := paths[p]; !ok {
 			t.Fatalf("missing path %s", p)
+		}
+	}
+	// Dewormings have no certificate.
+	for p := range paths {
+		if strings.Contains(p, "/dewormings/") && strings.HasSuffix(p, "/certificate") {
+			t.Fatalf("deworming certificate path %s must not exist", p)
 		}
 	}
 

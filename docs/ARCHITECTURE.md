@@ -127,6 +127,35 @@ sea de la cuenta (ajena responde 404).
   (hasta 5 MiB) es la única ruta eximida del límite global de 1 MiB
   (`httpapi.IsVaccineCertificateUpload`); su handler aplica `MaxBytesReader`.
 
+### Desparasitantes (`kind`)
+
+Los desparasitantes reutilizan todo lo de vacunas con un atributo
+`kind` (`vaccine` | `deworming`, migración `000027`), en vez de copiar el
+módulo:
+
+- **Tablas con nombre histórico.** `pet_vaccines`, `pet_vaccine_files`,
+  `vaccine_reminders` y `notifications.vaccine_id` guardan ambos tipos; la
+  columna `pet_vaccines.kind` los separa (las filas anteriores quedaron como
+  `vaccine`). No se renombran: el nombre "vaccine" en tablas, puertos, DTO y
+  en el código `VACCINE_LOCKED` significa "dosis" de cualquier tipo.
+- **Toda consulta filtra por `kind`.** `VaccinePort` recibe el tipo después
+  del `petID`; una dosis del otro tipo es 404. La serie es
+  (mascota, `kind`, `series_key`) y el límite de 200 es por mascota y tipo.
+- **Servicio por tipo.** `VaccineService.ForKind(domain.DoseDeworming)` es
+  una copia del servicio de vacunas (sin dosis única, sin certificado, con
+  sus capacidades de veterinario y su título y `UID` de calendario). En el
+  bootstrap `newDoseUseCases` aplica `WithVetAccess` antes de `ForKind`,
+  porque la copia no ve opciones aplicadas después.
+- **Rutas.** `NewVaccineControllerFor(kind, ...)` y
+  `SharedController.WithDewormings` registran `/v1/pets/{id}/dewormings` y
+  `/v1/shared/pets/{id}/dewormings` (foto y calendario, sin certificado) con
+  los mismos handlers y DTO que vacunas.
+- **Avisos.** El despachador mapea (`kind`, recordatorio) a
+  `vaccine_*` o `deworming_*`; el correo de desparasitantes lleva a
+  `#desparasitantes`. Un desparasitante con ciclo de 4 semanas o menos
+  (1 mes cuenta como 4 semanas) no tiene aviso de 7 días antes
+  (`domain.ReminderTimesFor`).
+
 ## Placas y ficha pública
 
 Una placa (`pet_tags`, física o digital) enlaza a `PUBLIC_BASE_URL/t/<code>`.
