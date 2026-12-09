@@ -24,6 +24,8 @@ type SharedController struct {
 	shared        core.SharedUseCase
 	vaccines      core.VetVaccineUseCase
 	dewormings    core.VetVaccineUseCase
+	consultations core.VetConsultationUseCase
+	history       core.HistoryUseCase
 	r             *gin.Engine
 }
 
@@ -49,6 +51,20 @@ func (sc *SharedController) WithDewormings(uc core.VetVaccineUseCase) *SharedCon
 	return sc
 }
 
+// WithConsultations adds the routes of the consultations vets read and sign
+// on their patients (/v1/shared/pets/{id}/consultations and attachments).
+func (sc *SharedController) WithConsultations(uc core.VetConsultationUseCase) *SharedController {
+	sc.consultations = uc
+	return sc
+}
+
+// WithHistory adds the vet's medical history timeline
+// (/v1/shared/pets/{id}/history).
+func (sc *SharedController) WithHistory(uc core.HistoryUseCase) *SharedController {
+	sc.history = uc
+	return sc
+}
+
 func (sc *SharedController) RunController() {
 	if sc.shared == nil {
 		return
@@ -65,6 +81,12 @@ func (sc *SharedController) RunController() {
 		}
 		if sc.dewormings != nil {
 			sc.registerDoseRoutes(shared, sc.dewormings, dewormingRoutes)
+		}
+		if sc.consultations != nil {
+			sc.registerConsultationRoutes(shared)
+		}
+		if sc.history != nil {
+			shared.GET("/:id/history", sc.PageHistory())
 		}
 	}
 	owner := sc.r.Group("/v1/pets/:id/comments")

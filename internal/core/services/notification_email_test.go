@@ -296,12 +296,15 @@ func TestAccessRequestedEmail_ShowsVetAndClinic(t *testing.T) {
 	}
 	link := "https://app.hachikapp.cl/dashboard/pets/pet-9#accesos"
 	for name, body := range map[string]string{"text": m.Text, "html": m.HTML} {
-		for _, want := range []string{"Hola Ana:", "Luna", "Clínica Sur", "aprobar o rechazar", link, "Revisar solicitud"} {
+		for _, want := range []string{"Hola Ana:", "Luna", "Clínica Sur", "aprobar o rechazar", link, "Revisar solicitud",
+			// The owner learns what an approved vet sees.
+			"El acceso incluye sus vacunas, desparasitantes e historial médico."} {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s lacks %q:\n%s", name, want, body)
 			}
 		}
-		for _, unwanted := range []string{"escaneó", "Fue el", "vacuna"} {
+		// Nothing of the reminder templates.
+		for _, unwanted := range []string{"escaneó", "Fue el", "Ver vacunas", "#vacunas", "Última dosis"} {
 			if strings.Contains(body, unwanted) {
 				t.Errorf("%s has %q:\n%s", name, unwanted, body)
 			}

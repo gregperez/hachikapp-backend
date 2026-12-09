@@ -33,6 +33,9 @@ const (
 	CodeTooManyRequests    = "TOO_MANY_REQUESTS"
 	CodeServiceUnavailable = "SERVICE_UNAVAILABLE"
 	CodeVaccineLocked      = "VACCINE_LOCKED"
+	// CodeConsultationLocked is an owner changing a consultation signed by
+	// a vet (or deleting it while the vet keeps its access).
+	CodeConsultationLocked = "CONSULTATION_LOCKED"
 	// CodeEmailNotVerified is a login with the right password for an
 	// account whose email is not verified yet.
 	CodeEmailNotVerified = "EMAIL_NOT_VERIFIED"
@@ -52,6 +55,7 @@ const (
 	TypeTooManyRequests    = typeBase + "too-many-requests"
 	TypeServiceUnavailable = typeBase + "service-unavailable"
 	TypeVaccineLocked      = typeBase + "vaccine-locked"
+	TypeConsultationLocked = typeBase + "consultation-locked"
 	TypeEmailNotVerified   = typeBase + "email-not-verified"
 )
 
@@ -116,6 +120,13 @@ func ServiceUnavailable(detail, requestID string) Problem {
 func VaccineLocked(requestID string) Problem {
 	return newProblem(http.StatusConflict, CodeVaccineLocked, TypeVaccineLocked, "Vaccine locked",
 		"The dose was signed by a vet and cannot be changed or deleted", requestID, nil)
+}
+
+// ConsultationLocked is the 409 for an owner changing a consultation signed
+// by a vet, its attachments, or deleting it while the vet keeps its access.
+func ConsultationLocked(requestID string) Problem {
+	return newProblem(http.StatusConflict, CodeConsultationLocked, TypeConsultationLocked, "Consultation locked",
+		"The consultation was signed by a vet and cannot be changed", requestID, nil)
 }
 
 // EmailNotVerified is the 401 for a login with the right password on an

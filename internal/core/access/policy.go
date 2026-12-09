@@ -30,16 +30,27 @@ const (
 	EditSignedDewormings      Capability = "edit_signed_dewormings"
 )
 
+// Medical history capabilities mirror the vaccine ones above, grant for grant.
+// ViewHistory covers the whole timeline: consultations, vaccines and dewormings.
+const (
+	ViewHistory                  Capability = "view_history"
+	RegisterSignedConsultation   Capability = "register_signed_consultation"
+	EditOwnUnsignedConsultations Capability = "edit_own_unsigned_consultations"
+	EditSignedConsultations      Capability = "edit_signed_consultations"
+)
+
 var capabilities = map[domain.AccountType]map[Capability]bool{
 	domain.AccountOwner: {
 		ViewBase: true, ViewChip: true, ViewAddress: true, ViewOwnerPhone: true,
 		ViewVaccines: true, EditOwnUnsignedDoses: true, EditPetBase: true,
 		ViewDewormings: true, EditOwnUnsignedDewormings: true,
+		ViewHistory: true, EditOwnUnsignedConsultations: true,
 	},
 	domain.AccountVet: {
 		ViewBase: true, ViewChip: true, ViewVaccines: true,
 		RegisterSignedVaccine: true, EditSignedDoses: true,
 		ViewDewormings: true, RegisterSignedDeworming: true, EditSignedDewormings: true,
+		ViewHistory: true, RegisterSignedConsultation: true, EditSignedConsultations: true,
 	},
 	domain.AccountWalker: {
 		ViewBase: true, ViewOwnerPhone: true, PostComment: true,
@@ -52,7 +63,8 @@ func AllCapabilities() []Capability {
 		ViewBase, ViewChip, ViewAddress, ViewOwnerPhone, ViewVaccines,
 		RegisterSignedVaccine, EditOwnUnsignedDoses, EditSignedDoses,
 		ViewDewormings, RegisterSignedDeworming, EditOwnUnsignedDewormings,
-		EditSignedDewormings, PostComment, EditPetBase,
+		EditSignedDewormings, ViewHistory, RegisterSignedConsultation,
+		EditOwnUnsignedConsultations, EditSignedConsultations, PostComment, EditPetBase,
 	}
 }
 
@@ -74,6 +86,7 @@ type FieldSet struct {
 	SecondOwner      bool // name and phone
 	Vaccines         bool
 	Dewormings       bool
+	History          bool // medical history timeline
 	Surgeries        bool
 	Weight           bool
 	BirthDate        bool
@@ -84,11 +97,11 @@ var fields = map[domain.AccountType]FieldSet{
 	domain.AccountOwner: {
 		Photo: true, Traits: true, Chip: true, Address: true, Comuna: true,
 		OwnerName: true, OwnerPhones: true, SecondOwner: true, Vaccines: true,
-		Dewormings: true, Surgeries: true, Weight: true, BirthDate: true, PublicVisibility: true,
+		Dewormings: true, History: true, Surgeries: true, Weight: true, BirthDate: true, PublicVisibility: true,
 	},
 	domain.AccountVet: {
 		Photo: true, Traits: true, Chip: true, OwnerName: true, Vaccines: true,
-		Dewormings: true, Surgeries: true, Weight: true, BirthDate: true,
+		Dewormings: true, History: true, Surgeries: true, Weight: true, BirthDate: true,
 	},
 	domain.AccountWalker: {
 		Photo: true, Traits: true, OwnerName: true, OwnerPhones: true, SecondOwner: true,

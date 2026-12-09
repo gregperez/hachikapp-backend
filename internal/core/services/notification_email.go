@@ -320,8 +320,8 @@ func lastApplication(p domain.NotificationPayload) string {
 }
 
 // renderAccessEmail tells an owner about a vet's request (with the vet's name
-// and clinic, so the owner can judge it, spec 12.2) or a vet about the owner's
-// answer. A rejection names no pet: the vet got no access to it.
+// and clinic, so the owner can judge it, spec 12.2, and what the access lets
+// the vet see) or a vet about the owner's answer. A rejection names no pet: the vet got no access to it.
 func renderAccessEmail(d domain.Delivery, baseURL string) domain.Email {
 	p := d.Notification.Payload
 	v := emailView{Greeting: greetingFor(d.OwnerName), Simple: true}
@@ -330,7 +330,7 @@ func renderAccessEmail(d domain.Delivery, baseURL string) domain.Email {
 		if p.Clinic != "" {
 			who += " de " + p.Clinic
 		}
-		v.Main = fmt.Sprintf("%s pidió acceso a la ficha de %s.", who, p.PetName)
+		v.Main = fmt.Sprintf("%s pidió acceso a la ficha de %s. El acceso incluye sus vacunas, desparasitantes e historial médico.", who, p.PetName)
 		v.Tip = "Desde la ficha puedes aprobar o rechazar la solicitud. Si no conoces a este veterinario, recházala."
 		v.PetURL = baseURL + "/dashboard/pets/" + d.Notification.PetID + "#accesos"
 		v.ButtonLabel = "Revisar solicitud"

@@ -36,6 +36,7 @@ import (
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/accessstore"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/accounttokenstore"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/auditstore"
+	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/consultationstore"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/dao"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/invitationstore"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/notifystore"
@@ -210,6 +211,8 @@ func (a *Application) wire(opts Options) error {
 		return fmt.Errorf("load vaccine time zone: %w", err)
 	}
 	vaccineUseCase, dewormingUseCase := newDoseUseCases(vaccinestore.New(a.DB), petStore, accessStore, accessStore, vaccineLoc)
+	consultationStore := consultationstore.New(a.DB)
+	consultationUseCase, historyUseCase := newHistoryUseCases(consultationStore, consultationStore, petStore, accessStore, accessStore, vaccineLoc)
 	tagStore := tagstore.New(a.DB)
 	tagUseCase := services.NewTagService(tagStore, petStore, rand.Reader)
 	publicTagUseCase := services.NewPublicTagService(tagStore, tagStore, petStore, photoStore, []byte(opts.Config.Public.VisitorPepper), rand.Reader).
@@ -357,6 +360,9 @@ func (a *Application) wire(opts Options) error {
 				VetVaccines:    vaccineUseCase,
 				Dewormings:     dewormingUseCase,
 				VetDewormings:  dewormingUseCase,
+				Consultations:  consultationUseCase,
+				VetConsults:    consultationUseCase,
+				History:        historyUseCase,
 				Tags:           tagUseCase,
 				PublicTags:     publicTagUseCase,
 				Notifications:  notificationUseCase,
@@ -529,6 +535,9 @@ type routeDeps struct {
 	VetVaccines    core.VetVaccineUseCase
 	Dewormings     core.VaccineUseCase
 	VetDewormings  core.VetVaccineUseCase
+	Consultations  core.ConsultationUseCase
+	VetConsults    core.VetConsultationUseCase
+	History        core.HistoryUseCase
 	Tags           core.TagUseCase
 	PublicTags     core.PublicTagUseCase
 	Notifications  core.NotificationUseCase
@@ -554,6 +563,16 @@ func newDoseUseCases(store ports.VaccinePort, pets ports.PetPort, accessPort por
 ) (vaccines, dewormings *services.VaccineService) {
 	vaccines = services.NewVaccineService(store, pets, loc).WithVetAccess(accessPort, shared)
 	return vaccines, vaccines.ForKind(domain.DoseDeworming)
+}
+
+// newHistoryUseCases builds the consultation and history services over their
+// stores, with the vet access set before they are handed out (without it every
+// vet call is 404 and the owner sees every signed consultation as locked).
+func newHistoryUseCases(store ports.ConsultationPort, history ports.HistoryPort, pets ports.PetPort,
+	accessPort ports.AccessPort, shared ports.SharedPort, loc *time.Location,
+) (*services.ConsultationService, *services.HistoryService) {
+	consultations := services.NewConsultationService(store, pets, loc).WithVetAccess(accessPort, shared)
+	return consultations, services.NewHistoryService(history, pets, loc).WithVetAccess(accessPort, shared)
 }
 
 func registerRoutes(r *gin.Engine, deps routeDeps) {
@@ -585,6 +604,8 @@ func registerRoutes(r *gin.Engine, deps routeDeps) {
 	controller.NewPetController(deps.Authz, deps.Pets, r, deps.Translate).RunController()
 	controller.NewVaccineController(deps.Authz, deps.Vaccines, r).RunController()
 	controller.NewVaccineControllerFor(domain.DoseDeworming, deps.Authz, deps.Dewormings, r).RunController()
+	controller.NewConsultationController(deps.Authz, deps.Consultations, r).RunController()
+	controller.NewHistoryController(deps.Authz, deps.History, r).RunController()
 	controller.NewTagController(deps.Authz, deps.Tags, deps.PublicTags, deps.PublicBaseURL, r).RunController()
 	controller.NewNotificationController(deps.Authz, deps.Notifications, r).RunController()
 	controller.NewTagAdminController(deps.Authz, deps.Tags, deps.PublicBaseURL, r).RunController()
@@ -594,6 +615,8 @@ func registerRoutes(r *gin.Engine, deps routeDeps) {
 	controller.NewSharedController(deps.Authz, deps.Shared, r).
 		WithVaccines(deps.VetVaccines).
 		WithDewormings(deps.VetDewormings).
+		WithConsultations(deps.VetConsults).
+		WithHistory(deps.History).
 		RunController()
 	controller.NewAccountController(deps.Signup, deps.Recovery, deps.SignupSwitch, deps.AccountLimiter,
 		deps.OriginResolver, deps.VisitorPepper, r).WithPasswordPolicy(deps.PasswordPolicy).RunController()

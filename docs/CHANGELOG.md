@@ -4,6 +4,37 @@
 
 ### Added
 
+- Medical history ("Historial médico"). Migration `000028` adds
+  `pet_consultations` and `pet_consultation_files`.
+  - Owner routes: `GET /v1/pets/{id}/history?cursor=&limit=` (consultations,
+    vaccines and dewormings in one timeline, newest first; `limit` 1 to 50,
+    default 20; a non-integer, `0` or out-of-range `limit` and a bad cursor
+    are 422), `GET/POST /v1/pets/{id}/consultations`,
+    `GET/PUT/DELETE /v1/pets/{id}/consultations/{cid}`,
+    `POST /v1/pets/{id}/consultations/{cid}/attachments` (multipart, field
+    `file`, 201) and `GET/DELETE .../attachments/{aid}` (downloads with
+    `Content-Disposition: attachment`, `nosniff`, `private, no-store`).
+  - Only `kind` and `occurredOn` are required; `occurredTime` (HH:MM) is
+    optional. Every consultation response lists its `attachments` (id,
+    filename, contentType, createdAt) besides `attachmentCount`; the owner's
+    carries `locked` and `deletable`, the vet's `signedByMe`.
+  - Attachments: JPEG/PNG up to 1 MiB (re-encoded without metadata) or PDF up
+    to 5 MiB, detected from the bytes (422 otherwise, 413 when too large); at
+    most 10 per consultation (409) and 500 consultations per pet (409 "The
+    pet already has 500 consultations"). The upload route is the only new
+    one exempt from the global 1 MiB body limit.
+  - A consultation signed by a vet is locked for its owner (409
+    `CONSULTATION_LOCKED`); once that vet loses its active, verified access,
+    the owner may delete it (not edit it).
+  - Vets with an active access see the history: the same routes under
+    `/v1/shared/pets/{id}/…` with whitelist DTOs (doses with the fields of
+    their vaccine and deworming sections); they read everything and change
+    only what they signed. Walkers and strangers get 404. The access request
+    email now says that the access includes "vacunas, desparasitantes e
+    historial médico".
+  - Deploy the backend before the frontend (migration `000028` and these
+    routes).
+
 - Deworming records ("Sección de desparasitantes"). Migration `000027` adds
   `pet_vaccines.kind` (`vaccine` | `deworming`); existing rows stay vaccines
   and the historical table names are kept.

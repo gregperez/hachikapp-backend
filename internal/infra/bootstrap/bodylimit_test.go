@@ -12,8 +12,9 @@ import (
 	"github.com/gregperez/hachikapp-backend/internal/infra/config/appconfig"
 )
 
-// The engine must exempt only the certificate upload from the 1 MiB limit.
-func TestEngineBodyLimitExemptsOnlyCertificate(t *testing.T) {
+// The engine must exempt only the certificate and attachment uploads from
+// the 1 MiB limit.
+func TestEngineBodyLimitExemptsOnlyLargeUploads(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	cfg := appconfig.Defaults()
 	cfg.Database.Password = "secret-password-value"
@@ -33,6 +34,18 @@ func TestEngineBodyLimitExemptsOnlyCertificate(t *testing.T) {
 		},
 	})
 	body := make([]byte, 2<<20)
+	for path, want := range map[string]int{
+		"/v1/pets/p/consultations/c/attachments":        http.StatusNoContent,
+		"/v1/shared/pets/p/consultations/c/attachments": http.StatusNoContent,
+		"/v1/pets/p/consultations":                      http.StatusRequestEntityTooLarge,
+		"/v1/pets/p/consultations/c/attachments/a":      http.StatusRequestEntityTooLarge,
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body)))
+		if w.Code != want {
+			t.Errorf("POST %s status=%d want %d", path, w.Code, want)
+		}
+	}
 	for path, want := range map[string]int{
 		"/v1/pets/p/vaccines/v/certificate": http.StatusNoContent,
 		"/v1/pets/p/vaccines/v/photo":       http.StatusRequestEntityTooLarge,
