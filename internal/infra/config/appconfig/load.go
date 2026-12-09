@@ -74,6 +74,12 @@ func applyEnv(cfg *Config) error {
 	}
 
 	setStr(&cfg.Server.Address, "SERVER_ADDR")
+	// PaaS platforms such as Render inject PORT; an explicit SERVER_ADDR wins.
+	if os.Getenv("SERVER_ADDR") == "" {
+		if port := strings.TrimSpace(os.Getenv("PORT")); port != "" {
+			cfg.Server.Address = ":" + port
+		}
+	}
 	if err := setDuration(&cfg.Server.ReadHeaderTimeout, "SERVER_READ_HEADER_TIMEOUT"); err != nil {
 		return err
 	}

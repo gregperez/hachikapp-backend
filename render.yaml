@@ -1,0 +1,46 @@
+services:
+  - type: web
+    name: hachikapp-api
+    runtime: go
+    region: oregon          # idealmente la misma región que tu proyecto Supabase
+    plan: free              # cambiar a starter ($7) para evitar el sleep
+    # properties.yml está en .gitignore: se genera desde la plantilla, que solo
+    # contiene placeholders ${ENV}. Los valores reales vienen de envVars.
+    buildCommand: cp internal/resources/properties.example.yml internal/resources/properties.yml && go build -tags netgo -ldflags "-s -w" -o bin/api ./cmd
+    startCommand: ./bin/api
+    healthCheckPath: /health/live
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: GIN_MODE
+        value: release
+      # Render inyecta PORT; la app lo usa para escuchar (SERVER_ADDR no hace falta).
+
+      # Base de datos (Supabase). Usar el Session pooler (puerto 5432), no la conexión directa (IPv6).
+      - key: DATABASE_URL
+        sync: false
+      - key: DB_SSLMODE
+        value: require
+
+      # JWT: valores distintos entre sí, >= 32 bytes.
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+
+      # Frontend permitido (varios separados por coma), p. ej. https://hachikapp.vercel.app
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: CORS_ALLOW_CREDENTIALS
+        value: "true"
+
+      # Requeridos en producción
+      - key: PUBLIC_BASE_URL     # URL https pública del frontend
+        sync: false
+      - key: TAG_VISITOR_PEPPER  # >= 32 caracteres
+        generateValue: true
+      - key: NOTIFICATIONS_ENABLED
+        value: "false"           # poner true y definir SMTP_HOST / SMTP_FROM para activar correos
+      - key: SWAGGER_ENABLED
+        value: "false"

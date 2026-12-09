@@ -18,6 +18,8 @@ type IUserDao interface {
 	FindById(ctx context.Context, id string) (dto.UserDTO, error)
 	FindAll(ctx context.Context, request authBaseDomain.PageRequest) ([]dto.UserDTO, bool, error)
 	FindByEmail(ctx context.Context, email string) (dto.UserDTO, error)
+	// FindByEmailWithTx is FindByEmail on tx's connection (nil tx uses the pool).
+	FindByEmailWithTx(ctx context.Context, tx database.Transaction, email string) (dto.UserDTO, error)
 	// FindByEmailFold is FindByEmail ignoring letter case.
 	FindByEmailFold(ctx context.Context, email string) (dto.UserDTO, error)
 	FindCredentialsByEmail(ctx context.Context, email string) (dto.UserDTO, error)
@@ -163,9 +165,17 @@ LIMIT $3`
 }
 
 func (c *UserDao) FindByEmail(ctx context.Context, email string) (dto.UserDTO, error) {
+	return c.FindByEmailWithTx(ctx, nil, email)
+}
+
+func (c *UserDao) FindByEmailWithTx(ctx context.Context, tx database.Transaction, email string) (dto.UserDTO, error) {
 	const q = `SELECT id, password FROM public.users WHERE email = $1`
 	var id, password string
-	err := c.db.QueryRow(ctx, q, email).Scan(&id, &password)
+	var db database.DBTX = c.db
+	if tx != nil {
+		db = tx
+	}
+	err := db.QueryRow(ctx, q, email).Scan(&id, &password)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return dto.UserDTO{}, nil

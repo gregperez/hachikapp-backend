@@ -209,7 +209,9 @@ func (repository *UserRepository) SaveFirstAdmin(ctx context.Context, user domai
 		return domain.ErrAdminExists
 	}
 
-	userFound, err := repository.userDao.FindByEmail(ctx, user.GetEmail())
+	// Query on tx: taking a second pooled connection while holding the advisory
+	// lock deadlocks once waiters for the lock have exhausted the pool.
+	userFound, err := repository.userDao.FindByEmailWithTx(ctx, tx, user.GetEmail())
 	if err != nil {
 		return fmt.Errorf("check user exists: %w", err)
 	}

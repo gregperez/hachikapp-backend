@@ -13,6 +13,10 @@ description = "Example templates and documented fake placeholders only"
 paths = [
   '''(^|/)\.env\.example$''',
   '''(^|/)internal/resources/properties\.example\.yml$''',
+  # Holds the deliberately fake all-"A" key used as the NEGATIVE fixture of the
+  # smoke check. The smoke check scans that fixture from a temp dir (different
+  # path), so gitleaks must still detect it there; do not allowlist it by regex.
+  '''(^|/)scripts/secrets-smoke\.sh$''',
 ]
 regexes = [
   '''change-me-[A-Za-z0-9-]+''',
@@ -21,4 +25,6 @@ regexes = [
   '''0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef''',
   # Unequivocally fake PEM payload used only in jwtkeys load tests.
   '''SECRETMATERIAL''',
+  # Mnemonic UUID used as a plain test constant (testAccessID) in controller tests.
+  '''3a2b1c0d-9e8f-4a7b-8c6d-5e4f3a2b1c0d''',
 ]
