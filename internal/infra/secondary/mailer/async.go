@@ -29,10 +29,12 @@ type Async struct {
 	timeout time.Duration
 	queue   chan asyncJob
 
-	mu      sync.RWMutex
-	closed  bool
-	workers sync.WaitGroup
-	done    chan struct{}
+	mu       sync.RWMutex
+	nworkers int
+	started  bool
+	closed   bool
+	workers  sync.WaitGroup
+	done     chan struct{}
 }
 
 type asyncJob struct {
@@ -42,8 +44,9 @@ type asyncJob struct {
 
 var _ ports.Mailer = (*Async)(nil)
 
-// NewAsync starts workers (at least 1) draining a queue of size queue (at
-// least 1). Each send to inner is bounded by timeout, which must be
+// NewAsync builds the mailer with workers (at least 1) draining a queue of
+// size queue (at least 1); the workers run from Start, so building it starts
+// no goroutine. Each send to inner is bounded by timeout, which must be
 // positive; inner must honour the context it gets (stop when it is done),
 // otherwise a stuck send holds its worker past the timeout. A panic in inner
 // is recovered and logged (class only) and the worker goes on. A nil logger
@@ -59,14 +62,30 @@ func NewAsync(inner ports.Mailer, logger *slog.Logger, queue, workers int, timeo
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	a := &Async{
-		inner:   inner,
-		logger:  logger,
-		timeout: timeout,
-		queue:   make(chan asyncJob, max(queue, 1)),
-		done:    make(chan struct{}),
+	return &Async{
+		inner:    inner,
+		logger:   logger,
+		timeout:  timeout,
+		queue:    make(chan asyncJob, max(queue, 1)),
+		nworkers: max(workers, 1),
+		done:     make(chan struct{}),
+	}, nil
+}
+
+// Start runs the workers. Email sent before Start waits in the queue. It is
+// idempotent.
+func (a *Async) Start() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.startLocked()
+}
+
+func (a *Async) startLocked() {
+	if a.started {
+		return
 	}
-	for range max(workers, 1) {
+	a.started = true
+	for range a.nworkers {
 		a.workers.Add(1)
 		go a.work()
 	}
@@ -74,7 +93,6 @@ func NewAsync(inner ports.Mailer, logger *slog.Logger, queue, workers int, timeo
 		a.workers.Wait()
 		close(a.done)
 	}()
-	return a, nil
 }
 
 // isNilMailer reports a nil interface or an interface holding a nil pointer.
@@ -103,13 +121,16 @@ func (a *Async) Send(ctx context.Context, email domain.Email) error {
 }
 
 // Close stops accepting email and waits until the queued emails are sent or
-// ctx is done (returning ctx.Err()). It can be called again to keep waiting.
+// ctx is done (returning ctx.Err()). It starts the workers if Start was never
+// called, so queued email is still sent. It can be called again to keep
+// waiting.
 func (a *Async) Close(ctx context.Context) error {
 	a.mu.Lock()
 	if !a.closed {
 		a.closed = true
 		close(a.queue)
 	}
+	a.startLocked()
 	a.mu.Unlock()
 	select {
 	case <-a.done:

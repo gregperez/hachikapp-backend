@@ -231,7 +231,32 @@ func mustAsync(t *testing.T, inner *innerMailer, logger *slog.Logger, queue, wor
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.Start()
 	return m
+}
+
+func TestAsyncSendsNothingBeforeStartAndCloseDrainsTheQueue(t *testing.T) {
+	t.Parallel()
+	inner := &innerMailer{}
+	m, err := NewAsync(inner, nil, 4, 2, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := m.Send(context.Background(), testEmail(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	if n := inner.count(); n != 0 {
+		t.Fatalf("sent %d emails before Start", n)
+	}
+	if err := m.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := inner.count(); n != 2 {
+		t.Fatalf("sent %d emails after Close, want the 2 queued", n)
+	}
 }
 
 func TestAsyncRefusesAMissingInnerMailerOrTimeout(t *testing.T) {
@@ -276,6 +301,7 @@ func TestAsyncSurvivesAPanickingInnerMailer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.Start()
 	for i := 0; i < 3; i++ {
 		if err := m.Send(context.Background(), testEmail(i)); err != nil {
 			t.Fatal(err)
