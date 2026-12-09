@@ -36,6 +36,12 @@ var (
 	// ErrConsultationLocked is returned when a caller may not change or
 	// delete a consultation, or its attachments, because of its signature (maps to HTTP 409).
 	ErrConsultationLocked = errors.New("consultation is locked")
+	// ErrInvalidConsultationAttachment is returned for an empty or unsupported
+	// attachment, or one whose content does not match its declared type (maps to HTTP 422).
+	ErrInvalidConsultationAttachment = errors.New("invalid consultation attachment")
+	// ErrConsultationAttachmentTooLarge is returned for an image over
+	// MaxConsultationImageBytes or a PDF over MaxConsultationPDFBytes (maps to HTTP 413).
+	ErrConsultationAttachmentTooLarge = errors.New("consultation attachment too large")
 )
 
 // ConsultationKind is the type of a consultation. Vaccines and dewormings
@@ -103,6 +109,19 @@ type Consultation struct {
 // outlives the vet's account, so it stays signed after RecordedBy is cleared.
 func (c Consultation) Signed() bool {
 	return c.RecordedBy != "" || c.RecordedByLabel != ""
+}
+
+// ConsultationView is a consultation as one viewer sees it. For the owner,
+// Locked means it is signed by a vet that still holds an active, verified
+// access to the pet, and Deletable that the owner may delete it (unsigned, or
+// signed by a vet that lost that access). The owner never edits a signed
+// consultation nor its attachments, locked or not. For a vet, SignedByViewer
+// marks the consultations that vet signed (the only ones it may change).
+type ConsultationView struct {
+	Consultation
+	Locked         bool
+	Deletable      bool
+	SignedByViewer bool
 }
 
 // ConsultationAttachment is a file of a consultation: a JPEG/PNG image or a PDF.

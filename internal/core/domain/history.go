@@ -11,6 +11,13 @@ import (
 	"time"
 )
 
+// History page sizes: a page holds 1 to MaxHistoryPageLimit entries,
+// DefaultHistoryPageLimit when the caller does not choose.
+const (
+	DefaultHistoryPageLimit = 20
+	MaxHistoryPageLimit     = 50
+)
+
 // ErrInvalidHistoryCursor is returned for a history cursor that cannot be
 // decoded (maps to HTTP 422).
 var ErrInvalidHistoryCursor = errors.New("invalid history cursor")
@@ -31,13 +38,14 @@ func (s HistorySource) valid() bool {
 // HistoryEntry is one entry of a pet's medical history timeline: a
 // consultation, or a vaccine or deworming dose (superseded ones included).
 // OccurredOn is a calendar date held as 00:00 UTC; OccurredTime is HH:MM and
-// is always nil for doses. Exactly one of Consultation and Dose is set.
+// is always nil for doses. Exactly one of Consultation and Dose is set; their
+// viewer flags (Locked, Deletable, SignedByViewer) are set by the service.
 type HistoryEntry struct {
 	Source       HistorySource
 	ID           string
 	OccurredOn   time.Time
 	OccurredTime *string
-	Consultation *Consultation
+	Consultation *ConsultationView
 	Dose         *VaccineView
 }
 
@@ -46,7 +54,7 @@ func NewConsultationHistoryEntry(c Consultation) HistoryEntry {
 	return HistoryEntry{
 		Source: HistoryConsultation, ID: c.ID,
 		OccurredOn: dateOnly(c.OccurredOn), OccurredTime: c.OccurredTime,
-		Consultation: &c,
+		Consultation: &ConsultationView{Consultation: c},
 	}
 }
 
