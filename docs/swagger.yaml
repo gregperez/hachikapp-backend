@@ -176,6 +176,80 @@ definitions:
     required:
     - code
     type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_account.EmailRequest:
+    description: The email address the link is for.
+    properties:
+      email:
+        example: ana@example.test
+        maxLength: 254
+        type: string
+    required:
+    - email
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_account.ResetPasswordRequest:
+    description: The token from the reset link <frontend>/restablecer/<token> and
+      the new password (current policy).
+    properties:
+      password:
+        example: Huellas-Felices-2026
+        maxLength: 128
+        type: string
+      token:
+        example: q3Jx...base64url
+        maxLength: 128
+        type: string
+    required:
+    - password
+    - token
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_account.SignupRequest:
+    description: A new self-registered account. accountType is owner, vet or walker;
+      a vet also gives professionalName and clinic. The password follows the current
+      policy (at least 15 characters, not containing the name or email).
+    properties:
+      accountType:
+        enum:
+        - owner
+        - vet
+        - walker
+        example: owner
+        type: string
+      clinic:
+        example: Clínica Sur
+        maxLength: 120
+        type: string
+      email:
+        example: ana@example.test
+        maxLength: 254
+        type: string
+      name:
+        example: Ana Pérez
+        maxLength: 120
+        type: string
+      password:
+        example: Huellas-Felices-2026
+        maxLength: 128
+        type: string
+      professionalName:
+        example: Dra. Vera Ruiz
+        maxLength: 120
+        type: string
+    required:
+    - accountType
+    - email
+    - name
+    - password
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_account.VerifyEmailRequest:
+    description: The token from the verification link <frontend>/verificar/<token>.
+    properties:
+      token:
+        example: q3Jx...base64url
+        maxLength: 128
+        type: string
+    required:
+    - token
+    type: object
   github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_auth.AcceptInvitationRequest:
     description: The token from the invitation link and the password the invited walker
       chooses (current password policy).
@@ -787,6 +861,13 @@ definitions:
         type: string
       phone:
         type: string
+    type: object
+  github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_publicconfig.PublicConfigResponse:
+    description: Public feature switches. signupEnabled tells whether "Crear cuenta"
+      is offered.
+    properties:
+      signupEnabled:
+        type: boolean
     type: object
   github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_roles.PermissionResponse:
     description: PermissionResponse represents a permission response.
@@ -1877,6 +1958,43 @@ paths:
       summary: List administrative audit events
       tags:
       - Audit
+  /v1/auth/forgot-password:
+    post:
+      consumes:
+      - application/json
+      description: 'No login. Emails a single-use link <frontend>/restablecer/<token>
+        (1 h) when the email belongs to an active account; the answer is the same
+        202 for any email. Works whatever SIGNUP_ENABLED says. Rate limited: 5/hour
+        per IP (429); 3/hour per email (still 202, nothing sent).'
+      parameters:
+      - description: Email
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_account.EmailRequest'
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      summary: Request a password reset link
+      tags:
+      - Account
   /v1/auth/login:
     post:
       consumes:
@@ -1906,7 +2024,8 @@ paths:
           schema:
             $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
         "401":
-          description: Invalid credentials
+          description: 'Invalid credentials, or code EMAIL_NOT_VERIFIED: right password,
+            email not verified yet'
           schema:
             $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
         "422":
@@ -2164,6 +2283,167 @@ paths:
       summary: Refresh JWT token
       tags:
       - Authentication
+  /v1/auth/resend-verification:
+    post:
+      consumes:
+      - application/json
+      description: 'No login. Emails a new verification link when the email has an
+        account pending its verification (at most one per minute); the answer is the
+        same 202 for any email. 404 while SIGNUP_ENABLED is off. Rate limited: 5/hour
+        per IP (429); 3/hour per email (still 202, nothing sent).'
+      parameters:
+      - description: Email
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_account.EmailRequest'
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Signup disabled
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      summary: Send a new verification link
+      tags:
+      - Account
+  /v1/auth/reset-password:
+    post:
+      consumes:
+      - application/json
+      description: No login. Sets the password of the active account of a reset token
+        (from the link <frontend>/restablecer/<token>; the token goes in the body)
+        and closes all its sessions. Unknown, used, expired or revoked tokens, and
+        accounts no longer active, get the same 404; a password outside the policy
+        gets 422 and the link keeps working. Works whatever SIGNUP_ENABLED says. Rate
+        limited per IP (20/hour).
+      parameters:
+      - description: Reset token and new password
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_account.ResetPasswordRequest'
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Invalid or expired link
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "422":
+          description: Password outside the policy
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      summary: Set a new password with a reset link
+      tags:
+      - Account
+  /v1/auth/signup:
+    post:
+      consumes:
+      - application/json
+      description: 'No login. Creates an owner, vet or walker account pending its
+        email verification and emails a single-use link <frontend>/verificar/<token>
+        (24 h). The answer is the same 202 whether or not the email already has an
+        account (an existing one gets an "account exists" notice or, while pending,
+        a new link). 404 while SIGNUP_ENABLED is off. Rate limited: 5/hour per IP
+        (429); 3/hour per email (still 202, nothing sent).'
+      parameters:
+      - description: New account
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_account.SignupRequest'
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Signup disabled
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "422":
+          description: Invalid fields or password outside the policy
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      summary: Create an account (public signup)
+      tags:
+      - Account
+  /v1/auth/verify-email:
+    post:
+      consumes:
+      - application/json
+      description: No login. Activates the account of a verification token (from the
+        link <frontend>/verificar/<token>; the token goes in the body, never in the
+        URL). Unknown, used, expired or revoked tokens, and accounts an administrator
+        deactivated, get the same 404. 404 while SIGNUP_ENABLED is off. Rate limited
+        per IP (20/hour).
+      parameters:
+      - description: Verification token
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_account.VerifyEmailRequest'
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "404":
+          description: Invalid or expired link, or signup disabled
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem'
+      summary: Verify an email address
+      tags:
+      - Account
   /v1/invitations/accept:
     post:
       consumes:
@@ -3357,6 +3637,25 @@ paths:
       summary: Upload or replace the photo of a vaccine dose
       tags:
       - Vaccines
+  /v1/public/config:
+    get:
+      description: 'No login. Feature switches the web front end needs before login:
+        signupEnabled tells whether public signup ("Crear cuenta") is offered.'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto'
+            - properties:
+                data:
+                  $ref: '#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_publicconfig.PublicConfigResponse'
+              type: object
+      summary: Get the public configuration
+      tags:
+      - Public
   /v1/public/scans/{scanId}/contact:
     post:
       description: No login; requires the X-Scan-Token of the scan. Returns only the

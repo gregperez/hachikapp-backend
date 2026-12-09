@@ -11,7 +11,10 @@ import (
 )
 
 // Log is a Mailer that only records that an email would be sent. It never
-// logs the body.
+// logs the body nor the recipient (an account email's log line would tell
+// which addresses have an account). Production refuses to start without a
+// real mailer (see appconfig validation), so this is for development and
+// tests.
 type Log struct {
 	logger *slog.Logger
 }
@@ -21,14 +24,18 @@ func NewLog(logger *slog.Logger) ports.Mailer {
 	return &Log{logger: logger}
 }
 
-// Send logs the recipient and subject.
+// Send logs the subject only.
 func (l *Log) Send(ctx context.Context, email domain.Email) error {
-	l.logger.InfoContext(ctx, "email (log mailer)", "to", email.To, "subject", email.Subject)
+	l.logger.InfoContext(ctx, "email (log mailer)", "subject", email.Subject)
 	return nil
 }
 
-// FromConfig returns the SMTP mailer when SMTP_HOST is set, else the log mailer.
+// FromConfig returns the Resend mailer when RESEND_API_KEY is set, else the
+// SMTP mailer when SMTP_HOST is set, else the log mailer.
 func FromConfig(cfg appconfig.Config, logger *slog.Logger) ports.Mailer {
+	if cfg.Notifications.Resend.APIKey != "" {
+		return NewResend(cfg.Notifications.Resend)
+	}
 	if cfg.Notifications.SMTP.Host != "" {
 		return NewSMTP(cfg.Notifications.SMTP)
 	}

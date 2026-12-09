@@ -28,7 +28,8 @@ type emailView struct {
 	LocationLine string
 
 	// Simple selects the short layout (Main, optional LastDose and Tip) used by
-	// vaccine reminders and access notices.
+	// vaccine reminders, access notices and account emails. An empty PetURL
+	// omits the button.
 	Simple   bool
 	Main     string
 	LastDose string
@@ -53,8 +54,8 @@ var emailTemplate = template.Must(template.New("email").Parse(`<!doctype html>
 {{end}}
 </div>
 {{end}}{{if .PhoneLine}}<p style="margin:0 0 12px;">{{.PhoneLine}}</p>
-{{end}}{{end}}<p style="margin:16px 0;"><a href="{{.PetURL}}" style="display:inline-block;background:#385d50;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:8px;">{{.ButtonLabel}}</a></p>
-{{if .Closing}}<p style="margin:0;color:#624536;font-size:14px;">{{.Closing}}</p>
+{{end}}{{end}}{{if .PetURL}}<p style="margin:16px 0;"><a href="{{.PetURL}}" style="display:inline-block;background:#385d50;color:#ffffff;text-decoration:none;padding:12px 20px;border-radius:8px;">{{.ButtonLabel}}</a></p>
+{{end}}{{if .Closing}}<p style="margin:0;color:#624536;font-size:14px;">{{.Closing}}</p>
 {{end}}</div></body></html>
 `))
 
@@ -303,6 +304,9 @@ func renderSimpleText(v emailView) string {
 	}
 	if v.Tip != "" {
 		text += v.Tip + "\n\n"
+	}
+	if v.PetURL == "" {
+		return text
 	}
 	return text + v.ButtonLabel + ": " + v.PetURL + "\n"
 }

@@ -34,6 +34,7 @@ import (
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/ratelimit"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/accessstore"
+	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/accounttokenstore"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/auditstore"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/dao"
 	"github.com/gregperez/hachikapp-backend/internal/infra/secondary/repositories/postgres/invitationstore"
@@ -78,6 +79,7 @@ type Application struct {
 	UserUseCase  core.UserUseCase
 
 	refreshStore     *refreshstore.Store
+	accountJobs      *mailer.Async
 	sessionPurger    *applifecycle.ExpiredSessionPurger
 	auditPurger      *applifecycle.AuditEventPurger
 	oidcPurger       *applifecycle.OIDCTransactionPurger
@@ -223,11 +225,45 @@ func (a *Application) wire(opts Options) error {
 		WithInvitationRenewer(invitationUseCase)
 	sharedUseCase := services.NewSharedService(accessStore, accessStore, petStore, photoStore, users, vaccineLoc)
 	mailerKind := "log"
-	if opts.Config.Notifications.SMTP.Host != "" {
+	switch {
+	case opts.Config.Notifications.Resend.APIKey != "":
+		mailerKind = "resend"
+	case opts.Config.Notifications.SMTP.Host != "":
 		mailerKind = "smtp"
 	}
 	a.Logger.Info("notifications configured", "enabled", opts.Config.Notifications.Enabled, "mailer", mailerKind)
 	roleUseCase := authBaseServices.GetRoleServiceInstance(roles)
+
+	// Public signup and password recovery. Deactivating an account clears its
+	// pending signup so an old verification link cannot reactivate it.
+	accountStore := accounttokenstore.New(a.DB, refreshStore)
+	userUseCase.WithPendingSignups(accountStore)
+	accountJobs, err := a.newAccountJobs()
+	if err != nil {
+		return err
+	}
+	// Own instance: anonymous signup traffic must not evict login or public
+	// tag entries through the shared MaxEntries LRU.
+	accountLimiter, err := ratelimit.NewMemory(ratelimit.Config{
+		Scopes:     ratelimit.AccountScopes(),
+		MaxEntries: opts.Config.Auth.RateLimitMaxEntries,
+	})
+	if err != nil {
+		return fmt.Errorf("account limiter: %w", err)
+	}
+	accountPepper := []byte(opts.Config.Public.VisitorPepper)
+	// The account work after the state lookup (link, audit, email) runs in
+	// accountJobs, which sends through the configured mailer.
+	signupUseCase := services.NewSignupService(
+		accountStore, a.Mailer, validation, blocklist, accountLimiter, recorder,
+		accountPepper, opts.Config.Public.BaseURL, opts.Config.Signup.Enabled, rand.Reader,
+	).WithLogger(a.Logger).WithJobs(accountJobs)
+	// Same hasher as authBase's login (validation), so the dummy hash the
+	// unverified-login check compares against has the same cost.
+	recoveryUseCase := services.NewPasswordRecoveryService(
+		accountStore, users, a.Mailer, validation, blocklist, accountLimiter, recorder,
+		accountPepper, opts.Config.Public.BaseURL, rand.Reader,
+	).WithLogger(a.Logger).WithJobs(accountJobs)
 
 	limiter, err := ratelimit.NewMemory(ratelimit.Config{
 		Scopes: map[ports.LoginLimitScope]ratelimit.ScopeConfig{
@@ -277,6 +313,9 @@ func (a *Application) wire(opts Options) error {
 	if warning := opts.Config.TrustedProxyWarning(); warning != "" {
 		a.Logger.Warn(warning)
 	}
+	if warning := opts.Config.ResendSenderWarning(); warning != "" {
+		a.Logger.Warn(warning)
+	}
 	if err := a.wireOIDC(opts, users, accessStore, authn, recorder, recorder); err != nil {
 		return err
 	}
@@ -315,6 +354,10 @@ func (a *Application) wire(opts Options) error {
 				Invitations:    invitationUseCase,
 				AccessLimiter:  accessLimiter,
 				Shared:         sharedUseCase,
+				Signup:         signupUseCase,
+				Recovery:       recoveryUseCase,
+				SignupEnabled:  opts.Config.Signup.Enabled,
+				AccountLimiter: accountLimiter,
 				PublicBaseURL:  opts.Config.Public.BaseURL,
 				VisitorPepper:  []byte(opts.Config.Public.VisitorPepper),
 			})
@@ -422,6 +465,12 @@ func (a *Application) registerLifecycles(opts Options) {
 		a.App.Register(a.oidcPurger)
 		a.lifecycleNames = append(a.lifecycleNames, "oidc-purger")
 	}
+	if a.accountJobs != nil {
+		// Registered before http: stopped after it, so the emails of the
+		// last requests are still queued and drained.
+		a.App.Register(NewMailerLifecycle(a.accountJobs))
+		a.lifecycleNames = append(a.lifecycleNames, "account-jobs")
+	}
 	if !opts.SkipListen {
 		a.App.Register(a.HTTP)
 		a.lifecycleNames = append(a.lifecycleNames, "http")
@@ -473,6 +522,10 @@ type routeDeps struct {
 	Invitations    core.InvitationUseCase
 	AccessLimiter  ports.LoginLimiter
 	Shared         core.SharedUseCase
+	Signup         core.SignupUseCase
+	Recovery       *services.PasswordRecoveryService
+	SignupEnabled  bool
+	AccountLimiter ports.LoginLimiter
 	PublicBaseURL  string
 	VisitorPepper  []byte
 }
@@ -487,7 +540,7 @@ func registerRoutes(r *gin.Engine, deps routeDeps) {
 		deps.Translate,
 		deps.Limiter,
 		deps.OriginResolver,
-	).RunController()
+	).WithUnverifiedLogin(deps.Recovery).RunController()
 	controller.NewOIDCController(
 		deps.OIDC,
 		deps.Authz,
@@ -512,6 +565,33 @@ func registerRoutes(r *gin.Engine, deps routeDeps) {
 	controller.NewAccessController(deps.Authz, deps.Access, deps.AccessLimiter, r).RunController()
 	controller.NewInvitationController(deps.Invitations, deps.PublicLimiter, deps.OriginResolver, deps.VisitorPepper, r).RunController()
 	controller.NewSharedController(deps.Authz, deps.Shared, r).WithVaccines(deps.VetVaccines).RunController()
+	controller.NewAccountController(deps.Signup, deps.Recovery, deps.SignupEnabled, deps.AccountLimiter,
+		deps.OriginResolver, deps.VisitorPepper, r).RunController()
+}
+
+// Account job queue: the signup and recovery answers must not take longer
+// when an account has work to do (a link, its audit, an email), so that work
+// runs in the background.
+const (
+	accountJobQueue   = 100
+	accountJobWorkers = 2
+	accountJobTimeout = 30 * time.Second
+)
+
+// newAccountJobs returns where the account work after the state lookup runs:
+// an Async queue in front of the configured mailer. With the development log
+// mailer (never in production: config validation requires Resend or SMTP
+// there) it runs inline: there is no network work to hide.
+func (a *Application) newAccountJobs() (ports.BackgroundJobs, error) {
+	if _, isLog := a.Mailer.(*mailer.Log); isLog {
+		return ports.InlineJobs{}, nil
+	}
+	async, err := mailer.NewAsync(a.Mailer, a.Logger, accountJobQueue, accountJobWorkers, accountJobTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("account jobs: %w", err)
+	}
+	a.accountJobs = async
+	return async, nil
 }
 
 func (a *Application) wireOIDC(

@@ -177,9 +177,27 @@ Así no hay aviso sin evento ni evento sin aviso.
   vencer el lease. La entrega es **al menos una vez**: un fallo entre el envío
   y `MarkSent` puede duplicar un correo. Reintentos a 1 min, 5 min, 30 min,
   2 h y 6 h; tras el sexto intento fallido queda `failed`.
-- **Mailer**: SMTP con STARTTLS en 587/25 (no TLS implícito en 465) o, sin
-  `SMTP_HOST`, el adaptador Log (solo destinatario y asunto). El correo de
-  escaneo usa la hora de `America/Santiago`.
+- **Mailer** (`mailer.FromConfig`), en este orden de precedencia:
+  1. **Resend** (`mailer.Resend`, `resend-go/v4`) si hay `RESEND_API_KEY`;
+     remitente `RESEND_FROM` (por defecto `onboarding@resend.dev`, que solo
+     entrega al dueño de la cuenta de Resend hasta verificar un dominio; en
+     producción se avisa al arrancar).
+  2. **SMTP** con STARTTLS en 587/25 (no TLS implícito en 465) si hay
+     `SMTP_HOST`.
+  3. **Log** en otro caso: registra solo el asunto, nunca el destinatario ni
+     el cuerpo. Solo desarrollo y pruebas: en producción la configuración
+     exige Resend o SMTP (la recuperación de contraseña siempre está activa).
+
+  El correo de escaneo usa la hora de `America/Santiago`.
+- **Correos de cuenta** (registro, verificación, recuperación de
+  contraseña): una vez conocido el estado de la cuenta del correo, el resto
+  del trabajo (crear o actualizar la cuenta, el enlace, la auditoría y el
+  envío) corre en segundo plano en `mailer.Async` (cola acotada, 2
+  trabajadores, 30 s por tarea, contexto separado de la petición, pánicos
+  recuperados), para que todas las respuestas tarden lo mismo. Sus
+  trabajadores arrancan y se drenan con el ciclo de vida `account-jobs`
+  (se detiene después de `http`). Con el adaptador Log el trabajo corre en
+  línea.
 - **Retención** (`TagRetentionPurger`): a los 30 días pone las coordenadas en
   `NULL` en `tag_scans` y en el `payload` de los avisos; a los 180 días borra
   escaneos, mensajes y avisos.

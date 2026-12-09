@@ -307,3 +307,39 @@ func TestInvitationStore_DeactivatedAcceptedWalkerIsNotRenewed(t *testing.T) {
 		t.Fatalf("invitations=%d", a.invitations)
 	}
 }
+
+// selfRegistered inserts a walker the way public signup does: inactive, a
+// real password and the given signup state.
+func selfRegistered(t *testing.T, pool *pgxpool.Pool, email, state string) string {
+	t.Helper()
+	cleanupEmail(t, pool, email)
+	ctx := context.Background()
+	var id string
+	if err := pool.QueryRow(ctx, `INSERT INTO public.users (name, email, password, is_admin, active)
+VALUES ('Paula', $1, '$argon2id$self', false, false) RETURNING id::text`, email).Scan(&id); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO public.user_profiles (user_id, account_type, signup_state)
+VALUES ($1::uuid, 'walker', nullif($2, ''))`, id, state); err != nil {
+		t.Fatalf("insert profile: %v", err)
+	}
+	return id
+}
+
+func TestInvitationStore_PendingSelfRegisteredWalkerIsNotRenewedNorRefused(t *testing.T) {
+	s, pool := newStore(t)
+	ctx := context.Background()
+	id := selfRegistered(t, pool, "inv-self-pending@ex.com", string(domain.SignupPendingEmail))
+	if renewed, err := s.RenewPending(ctx, id, "hash-self-pending", now.Add(domain.InvitationTTL), now); err != nil || renewed {
+		t.Fatalf("RenewPending=%v err=%v, want false and no error", renewed, err)
+	}
+	if a := load(t, pool, id); a.invitations != 0 || a.password != "$argon2id$self" || a.active {
+		t.Fatalf("account=%+v, want it untouched", a)
+	}
+	// Once an administrator deactivates it (signup state cleared) it is an
+	// ordinary deactivated account.
+	other := selfRegistered(t, pool, "inv-self-off@ex.com", "")
+	if renewed, err := s.RenewPending(ctx, other, "hash-self-off", now.Add(domain.InvitationTTL), now); !errors.Is(err, domain.ErrInvitedAccountDisabled) || renewed {
+		t.Fatalf("deactivated RenewPending=%v err=%v", renewed, err)
+	}
+}

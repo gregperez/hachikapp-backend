@@ -1,6 +1,10 @@
 package domain
 
-import "errors"
+import (
+	"context"
+	"errors"
+	"fmt"
+)
 
 var (
 	// ErrForbidden is returned when an authenticated caller lacks permission
@@ -32,3 +36,24 @@ var (
 	// ErrStaleVersion is returned when an optimistic-concurrency token does not match (maps to HTTP 409).
 	ErrStaleVersion = errors.New("stale version")
 )
+
+// ErrorClass describes err for logs without its text, which may carry
+// personal data (a mail server reply echoes the recipient): "timeout",
+// "canceled", or the Go type of the innermost error.
+func ErrorClass(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	}
+	for {
+		next := errors.Unwrap(err)
+		if next == nil {
+			return fmt.Sprintf("%T", err)
+		}
+		err = next
+	}
+}

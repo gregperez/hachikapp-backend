@@ -2,6 +2,7 @@ package appconfig
 
 import (
 	"fmt"
+	"net/mail"
 	"net/url"
 	"strings"
 	"time"
@@ -23,8 +24,16 @@ type Config struct {
 	Runtime  RuntimeConfig
 	Auth     AuthConfig
 	Public   PublicConfig
+	Signup   SignupConfig
 
 	Notifications NotificationsConfig
+}
+
+// SignupConfig controls public self-registration.
+type SignupConfig struct {
+	// Enabled exposes signup, email verification and resend-verification.
+	// Password recovery does not depend on it.
+	Enabled bool
 }
 
 // DefaultVisitorPepper is the development-only pepper; production rejects it.
@@ -43,7 +52,27 @@ type NotificationsConfig struct {
 	// Enabled turns on email delivery (in-app notices are always created).
 	Enabled bool
 	SMTP    SMTPConfig
+	Resend  ResendConfig
 }
+
+// DefaultResendFrom is Resend's shared test sender, usable before a domain
+// is verified.
+const DefaultResendFrom = "onboarding@resend.dev"
+
+// ResendConfig is the Resend email API. With APIKey set it takes precedence
+// over SMTP.
+type ResendConfig struct {
+	APIKey string // secret: never log or print it
+	From   string
+}
+
+// String redacts the API key so formatting the config never leaks it.
+func (r ResendConfig) String() string {
+	return fmt.Sprintf("{APIKey:[redacted] From:%s}", r.From)
+}
+
+// GoString redacts the API key for %#v.
+func (r ResendConfig) GoString() string { return r.String() }
 
 // SMTPConfig is the outgoing mail server. Without Host the log mailer is used.
 type SMTPConfig struct {
@@ -181,6 +210,7 @@ func Defaults() Config {
 		Notifications: NotificationsConfig{
 			Enabled: true,
 			SMTP:    SMTPConfig{Port: 587},
+			Resend:  ResendConfig{From: DefaultResendFrom},
 		},
 		Runtime: RuntimeConfig{
 			Environment: EnvDevelopment,
@@ -260,11 +290,31 @@ func (c Config) IsProduction() bool {
 // TrustedProxyWarning returns the startup warning for a production process
 // that trusts no proxy, or "" when there is nothing to warn about. Without
 // AUTH_TRUSTED_PROXY_CIDRS the backend ignores X-Forwarded-For, so every
-// public tag call and login proxied by the frontend server shares one
-// client address and therefore one rate-limit bucket.
+// public tag call, login, signup, email verification and password recovery
+// proxied by the frontend server shares one client address and therefore
+// one rate-limit bucket.
 func (c Config) TrustedProxyWarning() string {
 	if !c.IsProduction() || len(c.Auth.TrustedProxyCIDRs) > 0 {
 		return ""
 	}
-	return "AUTH_TRUSTED_PROXY_CIDRS is empty: X-Forwarded-For is ignored, so the public tag and login rate limits are shared by every visitor behind the frontend server; add the frontend server's address"
+	return "AUTH_TRUSTED_PROXY_CIDRS is empty: X-Forwarded-For is ignored, so the public tag and login rate limits are shared by every visitor behind the frontend server, and signup, verify-email, resend-verification, forgot-password and reset-password share one IP bucket for the whole site (signup, resend-verification and forgot-password: 5/hour in total; verify-email and reset-password: 20/hour); add the frontend server's address"
+}
+
+// ResendSenderWarning returns the startup warning for a production process
+// that sends through Resend from its shared test sender, or "" when there is
+// nothing to warn about. Never includes the API key.
+func (c Config) ResendSenderWarning() string {
+	r := c.Notifications.Resend
+	if !c.IsProduction() || r.APIKey == "" {
+		return ""
+	}
+	// RESEND_FROM may carry a display name: "Hachikapp <onboarding@resend.dev>".
+	from := strings.TrimSpace(r.From)
+	if addr, err := mail.ParseAddress(from); err == nil {
+		from = addr.Address
+	}
+	if !strings.EqualFold(from, DefaultResendFrom) {
+		return ""
+	}
+	return "RESEND_FROM is Resend's test sender " + DefaultResendFrom + ": only the Resend account owner can receive mail until a domain is verified; verify a domain in Resend and set RESEND_FROM to an address of it"
 }

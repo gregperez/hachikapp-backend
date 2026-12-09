@@ -121,7 +121,7 @@ func (r Recorder) PrivilegeChange(ctx context.Context, action, actorID, subjectI
 	r.log.Info("privilege change", attrs...)
 	r.persist(ctx, domain.AuditEvent{
 		OccurredAt:  r.now().UTC(),
-		Category:    domain.AuditCategoryPrivilege,
+		Category:    domain.CategoryForAuditAction(action),
 		Action:      action,
 		Outcome:     domain.AuditOutcomeSuccess,
 		ActorID:     actorID,

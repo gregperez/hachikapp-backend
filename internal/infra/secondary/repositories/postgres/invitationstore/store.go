@@ -64,13 +64,19 @@ func (s *Store) RenewPending(ctx context.Context, userID, tokenHash string, expi
 		if err != nil {
 			return err
 		}
-		var invited, accepted, revoked bool
-		if err := tx.QueryRow(ctx, `SELECT count(*) > 0, count(used_at) > 0, count(revoked_at) > 0
-FROM public.account_invitations WHERE user_id = $1::uuid`, userID).Scan(&invited, &accepted, &revoked); err != nil {
+		var invited, accepted, revoked, pendingEmail bool
+		if err := tx.QueryRow(ctx, `SELECT count(*) > 0, count(used_at) > 0, count(revoked_at) > 0,
+  EXISTS (SELECT 1 FROM public.user_profiles WHERE user_id = $1::uuid AND signup_state = $2)
+FROM public.account_invitations WHERE user_id = $1::uuid`, userID, string(domain.SignupPendingEmail)).
+			Scan(&invited, &accepted, &revoked, &pendingEmail); err != nil {
 			return fmt.Errorf("check invitations: %w", err)
 		}
 		switch {
 		case active:
+			return nil
+		case pendingEmail:
+			// Self-registered, email not verified yet: the walker gets the
+			// access and sees it once verified; no invitation link.
 			return nil
 		case password != UnusablePassword || accepted || revoked:
 			// Inactive for another reason than a pending invitation.

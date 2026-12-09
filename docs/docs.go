@@ -612,6 +612,58 @@ const docTemplate = `{
                 }
             }
         },
+        "/v1/auth/forgot-password": {
+            "post": {
+                "description": "No login. Emails a single-use link \u003cfrontend\u003e/restablecer/\u003ctoken\u003e (1 h) when the email belongs to an active account; the answer is the same 202 for any email. Works whatever SIGNUP_ENABLED says. Rate limited: 5/hour per IP (429); 3/hour per email (still 202, nothing sent).",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Account"
+                ],
+                "summary": "Request a password reset link",
+                "parameters": [
+                    {
+                        "description": "Email",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_account.EmailRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    }
+                }
+            }
+        },
         "/v1/auth/login": {
             "post": {
                 "description": "Authenticates a user and returns JWT access and refresh tokens",
@@ -662,7 +714,7 @@ const docTemplate = `{
                         }
                     },
                     "401": {
-                        "description": "Invalid credentials",
+                        "description": "Invalid credentials, or code EMAIL_NOT_VERIFIED: right password, email not verified yet",
                         "schema": {
                             "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
                         }
@@ -1053,6 +1105,226 @@ const docTemplate = `{
                     },
                     "429": {
                         "description": "Authentication rate limit exceeded",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/auth/resend-verification": {
+            "post": {
+                "description": "No login. Emails a new verification link when the email has an account pending its verification (at most one per minute); the answer is the same 202 for any email. 404 while SIGNUP_ENABLED is off. Rate limited: 5/hour per IP (429); 3/hour per email (still 202, nothing sent).",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Account"
+                ],
+                "summary": "Send a new verification link",
+                "parameters": [
+                    {
+                        "description": "Email",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_account.EmailRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    },
+                    "404": {
+                        "description": "Signup disabled",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/auth/reset-password": {
+            "post": {
+                "description": "No login. Sets the password of the active account of a reset token (from the link \u003cfrontend\u003e/restablecer/\u003ctoken\u003e; the token goes in the body) and closes all its sessions. Unknown, used, expired or revoked tokens, and accounts no longer active, get the same 404; a password outside the policy gets 422 and the link keeps working. Works whatever SIGNUP_ENABLED says. Rate limited per IP (20/hour).",
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Account"
+                ],
+                "summary": "Set a new password with a reset link",
+                "parameters": [
+                    {
+                        "description": "Reset token and new password",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_account.ResetPasswordRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    },
+                    "404": {
+                        "description": "Invalid or expired link",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    },
+                    "422": {
+                        "description": "Password outside the policy",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/auth/signup": {
+            "post": {
+                "description": "No login. Creates an owner, vet or walker account pending its email verification and emails a single-use link \u003cfrontend\u003e/verificar/\u003ctoken\u003e (24 h). The answer is the same 202 whether or not the email already has an account (an existing one gets an \"account exists\" notice or, while pending, a new link). 404 while SIGNUP_ENABLED is off. Rate limited: 5/hour per IP (429); 3/hour per email (still 202, nothing sent).",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Account"
+                ],
+                "summary": "Create an account (public signup)",
+                "parameters": [
+                    {
+                        "description": "New account",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_account.SignupRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    },
+                    "404": {
+                        "description": "Signup disabled",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid fields or password outside the policy",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/auth/verify-email": {
+            "post": {
+                "description": "No login. Activates the account of a verification token (from the link \u003cfrontend\u003e/verificar/\u003ctoken\u003e; the token goes in the body, never in the URL). Unknown, used, expired or revoked tokens, and accounts an administrator deactivated, get the same 404. 404 while SIGNUP_ENABLED is off. Rate limited per IP (20/hour).",
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Account"
+                ],
+                "summary": "Verify an email address",
+                "parameters": [
+                    {
+                        "description": "Verification token",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_account.VerifyEmailRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    },
+                    "404": {
+                        "description": "Invalid or expired link, or signup disabled",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
                         "schema": {
                             "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
                         }
@@ -2945,6 +3217,38 @@ const docTemplate = `{
                         "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_httpapi.Problem"
+                        }
+                    }
+                }
+            }
+        },
+        "/v1/public/config": {
+            "get": {
+                "description": "No login. Feature switches the web front end needs before login: signupEnabled tells whether public signup (\"Crear cuenta\") is offered.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Public"
+                ],
+                "summary": "Get the public configuration",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto.ResponseDto"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_publicconfig.PublicConfigResponse"
+                                        }
+                                    }
+                                }
+                            ]
                         }
                     }
                 }
@@ -5877,6 +6181,100 @@ const docTemplate = `{
                 }
             }
         },
+        "github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_account.EmailRequest": {
+            "description": "The email address the link is for.",
+            "type": "object",
+            "required": [
+                "email"
+            ],
+            "properties": {
+                "email": {
+                    "type": "string",
+                    "maxLength": 254,
+                    "example": "ana@example.test"
+                }
+            }
+        },
+        "github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_account.ResetPasswordRequest": {
+            "description": "The token from the reset link \u003cfrontend\u003e/restablecer/\u003ctoken\u003e and the new password (current policy).",
+            "type": "object",
+            "required": [
+                "password",
+                "token"
+            ],
+            "properties": {
+                "password": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "example": "Huellas-Felices-2026"
+                },
+                "token": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "example": "q3Jx...base64url"
+                }
+            }
+        },
+        "github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_account.SignupRequest": {
+            "description": "A new self-registered account. accountType is owner, vet or walker; a vet also gives professionalName and clinic. The password follows the current policy (at least 15 characters, not containing the name or email).",
+            "type": "object",
+            "required": [
+                "accountType",
+                "email",
+                "name",
+                "password"
+            ],
+            "properties": {
+                "accountType": {
+                    "type": "string",
+                    "enum": [
+                        "owner",
+                        "vet",
+                        "walker"
+                    ],
+                    "example": "owner"
+                },
+                "clinic": {
+                    "type": "string",
+                    "maxLength": 120,
+                    "example": "Clínica Sur"
+                },
+                "email": {
+                    "type": "string",
+                    "maxLength": 254,
+                    "example": "ana@example.test"
+                },
+                "name": {
+                    "type": "string",
+                    "maxLength": 120,
+                    "example": "Ana Pérez"
+                },
+                "password": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "example": "Huellas-Felices-2026"
+                },
+                "professionalName": {
+                    "type": "string",
+                    "maxLength": 120,
+                    "example": "Dra. Vera Ruiz"
+                }
+            }
+        },
+        "github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_account.VerifyEmailRequest": {
+            "description": "The token from the verification link \u003cfrontend\u003e/verificar/\u003ctoken\u003e.",
+            "type": "object",
+            "required": [
+                "token"
+            ],
+            "properties": {
+                "token": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "example": "q3Jx...base64url"
+                }
+            }
+        },
         "github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_inputs_auth.AcceptInvitationRequest": {
             "description": "The token from the invitation link and the password the invited walker chooses (current password policy).",
             "type": "object",
@@ -6732,6 +7130,15 @@ const docTemplate = `{
                 },
                 "phone": {
                     "type": "string"
+                }
+            }
+        },
+        "github_com_gregperez_hachikapp-backend_internal_infra_primary_controller_dto_outputs_publicconfig.PublicConfigResponse": {
+            "description": "Public feature switches. signupEnabled tells whether \"Crear cuenta\" is offered.",
+            "type": "object",
+            "properties": {
+                "signupEnabled": {
+                    "type": "boolean"
                 }
             }
         },

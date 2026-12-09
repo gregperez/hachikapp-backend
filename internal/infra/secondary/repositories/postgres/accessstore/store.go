@@ -42,10 +42,10 @@ var _ ports.AccessPort = (*Store)(nil)
 
 func (s *Store) GetProfile(ctx context.Context, userID string) (domain.Profile, error) {
 	p := domain.Profile{UserID: userID, AccountType: domain.AccountOwner}
-	var kind string
-	err := s.db.QueryRow(ctx, `SELECT account_type, professional_name, clinic, verified_at
+	var kind, state string
+	err := s.db.QueryRow(ctx, `SELECT account_type, professional_name, clinic, verified_at, coalesce(signup_state, '')
 FROM public.user_profiles WHERE user_id = $1::uuid`, userID).
-		Scan(&kind, &p.ProfessionalName, &p.Clinic, &p.VerifiedAt)
+		Scan(&kind, &p.ProfessionalName, &p.Clinic, &p.VerifiedAt, &state)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows), isInvalidID(err):
 		return p, nil
@@ -53,19 +53,24 @@ FROM public.user_profiles WHERE user_id = $1::uuid`, userID).
 		return domain.Profile{}, fmt.Errorf("get profile: %w", err)
 	}
 	p.AccountType = domain.AccountType(kind)
+	p.SignupState = domain.SignupState(state)
 	p.VerifiedAt = utcPtr(p.VerifiedAt)
 	return p, nil
 }
 
+// UpsertProfile stores p. SignupState is written only when the row is
+// created: an existing row keeps its state, so a read-modify-write of the
+// profile (such as vet verification) never undoes an email verification that
+// happened in between. Signup state changes go through AccountTokenPort.
 func (s *Store) UpsertProfile(ctx context.Context, p domain.Profile) (domain.Profile, error) {
-	_, err := s.db.Exec(ctx, `INSERT INTO public.user_profiles (user_id, account_type, professional_name, clinic, verified_at)
-VALUES ($1::uuid, $2, $3, $4, $5)
+	_, err := s.db.Exec(ctx, `INSERT INTO public.user_profiles (user_id, account_type, professional_name, clinic, verified_at, signup_state)
+VALUES ($1::uuid, $2, $3, $4, $5, NULLIF($6, ''))
 ON CONFLICT (user_id) DO UPDATE SET
     account_type = EXCLUDED.account_type,
     professional_name = EXCLUDED.professional_name,
     clinic = EXCLUDED.clinic,
     verified_at = EXCLUDED.verified_at`,
-		p.UserID, string(p.AccountType), p.ProfessionalName, p.Clinic, p.VerifiedAt)
+		p.UserID, string(p.AccountType), p.ProfessionalName, p.Clinic, p.VerifiedAt, string(p.SignupState))
 	if err != nil {
 		return domain.Profile{}, mapErr("upsert profile", err)
 	}

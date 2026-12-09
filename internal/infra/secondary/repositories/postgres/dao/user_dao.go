@@ -192,8 +192,14 @@ ORDER BY (email = $1) DESC, created_at, id LIMIT 1`
 	return dto.UserDTO{BaseDTO: dto.BaseDTO{Id: id}, Password: password}, nil
 }
 
+// FindCredentialsByEmail finds the login credentials of email ignoring letter
+// case (self-registered accounts are stored lower-cased; people type their
+// address as they like). users.email is unique only as written, so when rows
+// differ only in case the exact match wins, then the oldest. One query on the
+// lower(email) index whether or not the email has an account.
 func (c *UserDao) FindCredentialsByEmail(ctx context.Context, email string) (dto.UserDTO, error) {
-	const q = `SELECT id, email, password, active FROM public.users WHERE email = $1`
+	const q = `SELECT id, email, password, active FROM public.users WHERE lower(email) = lower($1)
+ORDER BY (email = $1) DESC, created_at NULLS LAST, id LIMIT 1`
 	var id, foundEmail, password string
 	var active bool
 	err := c.db.QueryRow(ctx, q, email).Scan(&id, &foundEmail, &password, &active)

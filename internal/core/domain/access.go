@@ -49,6 +49,8 @@ type Profile struct {
 	ProfessionalName string
 	Clinic           string
 	VerifiedAt       *time.Time
+	// SignupState is set only for self-registered accounts.
+	SignupState SignupState
 }
 
 // IsVerifiedVet reports whether the profile is a vet verified by an administrator.

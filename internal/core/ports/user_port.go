@@ -32,3 +32,9 @@ type UserPort interface {
 	DeactivateAdminAndRevokeSessions(ctx context.Context, id string) error
 	FindRoleIDByName(ctx context.Context, name string) (string, error)
 }
+
+// PasswordResetUsers is the part of the user store that password recovery
+// uses. UserPort satisfies it.
+type PasswordResetUsers interface {
+	FindFullById(ctx context.Context, id string) (domain.User, error)
+}

@@ -17,7 +17,8 @@ import (
 )
 
 // memInvitations mirrors invitationstore: an invited account is an inactive
-// walker with no password; a token is valid while unused, unrevoked and
+// walker with no password (a self-registered walker pending its email is not
+// invited and is never renewed); a token is valid while unused, unrevoked and
 // unexpired; renewing expires the open tokens; accepting uses the token,
 // expires the others and activates; revoking marks unaccepted tokens for good.
 type memInvitations struct {
@@ -58,6 +59,9 @@ func (m *memInvitations) RenewPending(ctx context.Context, userID, hash string, 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if u.GetActive() {
+		return false, nil
+	}
+	if p, _ := m.profiles.GetProfile(ctx, userID); p.SignupState == domain.SignupPendingEmail {
 		return false, nil
 	}
 	invited := false
@@ -515,5 +519,75 @@ func TestInvite_DeactivationWinsOverConcurrentAccept(t *testing.T) {
 	}
 	if got, _ := f.users.FindById(ctx, u.GetId()); got.GetActive() {
 		t.Fatal("an accept racing the deactivation left the account active")
+	}
+}
+
+// selfRegisteredWalker seeds a walker who created the account at signup: it
+// has a usable password and was never invited.
+func (f *invitationFixture) selfRegisteredWalker(email string, active bool, state domain.SignupState) string {
+	id := "dddddddd-0000-4000-8000-" + fmt.Sprintf("%012d", len(f.users.byID)+1)
+	f.users.put(domain.User{UserGeneric: authBaseDomain.NewUserGeneric(id, "Paula", email, nil, false, active)})
+	_, _ = f.prof.UpsertProfile(context.Background(), domain.Profile{UserID: id, AccountType: domain.AccountWalker, SignupState: state})
+	f.store.mu.Lock()
+	if f.store.passwords == nil {
+		f.store.passwords = map[string]string{}
+	}
+	f.store.passwords[id] = "h:self-registered"
+	f.store.mu.Unlock()
+	return id
+}
+
+func TestInvite_SelfRegisteredWalkerGetsTheAccessWithoutInvitation(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		active bool
+		state  domain.SignupState
+	}{
+		"active":        {true, domain.SignupVerified},
+		"pending email": {false, domain.SignupPendingEmail},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newInvitationFixture(t)
+			ctx := context.Background()
+			id := f.selfRegisteredWalker("paula@ex.com", c.active, c.state)
+			users := len(f.users.byID)
+			if err := f.access.InviteWalker(ctx, accOwnerA, accPetA, "Paula@Ex.com"); err != nil {
+				t.Fatalf("invite err=%v", err)
+			}
+			if len(f.users.byID) != users {
+				t.Fatal("a second account was created")
+			}
+			if len(f.mail.sent) != 0 || len(f.store.rows) != 0 {
+				t.Fatalf("mails=%d invitations=%d, want no invitation link", len(f.mail.sent), len(f.store.rows))
+			}
+			if _, err := f.prof.ActiveFor(ctx, id, accPetA, domain.AccountWalker); err != nil {
+				t.Fatalf("access not granted: %v", err)
+			}
+			if got, _ := f.users.FindById(ctx, id); got.GetActive() != c.active {
+				t.Fatal("the invitation changed the account's active state")
+			}
+			if gotID, created, err := f.svc.EnsureWalker(ctx, "paula@ex.com", "Ana", "Luna"); err != nil || created || gotID != id {
+				t.Fatalf("EnsureWalker = %q %v err=%v", gotID, created, err)
+			}
+			if len(f.mail.sent) != 0 {
+				t.Fatal("EnsureWalker sent an invitation link")
+			}
+		})
+	}
+}
+
+func TestInvite_DeactivatedSelfRegisteredWalkerKeepsTodaysAnswer(t *testing.T) {
+	t.Parallel()
+	f := newInvitationFixture(t)
+	ctx := context.Background()
+	// An administrator deactivated it: the signup state was cleared.
+	id := f.selfRegisteredWalker("paula@ex.com", false, "")
+	if err := f.access.InviteWalker(ctx, accOwnerA, accPetA, "paula@ex.com"); !errors.Is(err, domain.ErrInvitedAccountDisabled) {
+		t.Fatalf("err=%v, want ErrInvitedAccountDisabled", err)
+	}
+	if len(f.mail.sent) != 0 || len(f.prof.rowsFor(id)) != 0 {
+		t.Fatal("a deactivated walker got a link or an access")
 	}
 }

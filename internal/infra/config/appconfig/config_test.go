@@ -411,6 +411,12 @@ func TestTrustedProxyWarning(t *testing.T) {
 	if !strings.Contains(w, "AUTH_TRUSTED_PROXY_CIDRS") || !strings.Contains(w, "every visitor") {
 		t.Fatalf("production without trusted proxies: warning=%q", w)
 	}
+	for _, route := range []string{"signup", "verify-email", "resend-verification", "forgot-password", "reset-password",
+		"one IP bucket for the whole site", "5/hour", "20/hour"} {
+		if !strings.Contains(w, route) {
+			t.Fatalf("warning does not mention %q: %q", route, w)
+		}
+	}
 
 	cfg.Auth.TrustedProxyCIDRs = []string{"10.0.0.0/8"}
 	if w := cfg.TrustedProxyWarning(); w != "" {
@@ -420,6 +426,35 @@ func TestTrustedProxyWarning(t *testing.T) {
 	dev := appconfig.Defaults()
 	dev.Auth.TrustedProxyCIDRs = nil
 	if w := dev.TrustedProxyWarning(); w != "" {
+		t.Fatalf("development: warning=%q", w)
+	}
+}
+
+func TestResendSenderWarning(t *testing.T) {
+	cfg := validProductionConfig()
+	cfg.Notifications.Resend = appconfig.ResendConfig{APIKey: "re_test_key_not_real", From: appconfig.DefaultResendFrom}
+	w := cfg.ResendSenderWarning()
+	if !strings.Contains(w, "RESEND_FROM") || !strings.Contains(w, "only the Resend account owner can receive mail until a domain is verified") {
+		t.Fatalf("default sender in production: warning=%q", w)
+	}
+	if strings.Contains(w, "re_test_key_not_real") {
+		t.Fatal("warning leaks the API key")
+	}
+	cfg.Notifications.Resend.From = "Hachikapp <onboarding@resend.dev>"
+	if w := cfg.ResendSenderWarning(); w == "" {
+		t.Fatal("default sender with a display name: no warning")
+	}
+	cfg.Notifications.Resend.From = "no-reply@example.test"
+	if w := cfg.ResendSenderWarning(); w != "" {
+		t.Fatalf("own sender: warning=%q", w)
+	}
+	cfg.Notifications.Resend = appconfig.ResendConfig{From: appconfig.DefaultResendFrom}
+	if w := cfg.ResendSenderWarning(); w != "" {
+		t.Fatalf("no Resend key: warning=%q", w)
+	}
+	dev := appconfig.Defaults()
+	dev.Notifications.Resend = appconfig.ResendConfig{APIKey: "re_test_key_not_real", From: appconfig.DefaultResendFrom}
+	if w := dev.ResendSenderWarning(); w != "" {
 		t.Fatalf("development: warning=%q", w)
 	}
 }
@@ -480,7 +515,7 @@ func TestSMTPValidation(t *testing.T) {
 	}
 }
 
-func TestProductionRequiresSMTPWhenEnabled(t *testing.T) {
+func TestProductionRequiresACompleteSMTPOrResendMailer(t *testing.T) {
 	cfg := validProductionConfig()
 	cfg.Notifications.Enabled = true
 	cfg.Notifications.SMTP = appconfig.SMTPConfig{Port: 587}
@@ -499,12 +534,44 @@ func TestProductionRequiresSMTPWhenEnabled(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("valid: %v", err)
 	}
+}
 
-	cfg = validProductionConfig()
-	cfg.Notifications.Enabled = false
+// Password recovery is always on (and signup may be): production must have
+// a real mailer whatever NOTIFICATIONS_ENABLED and SIGNUP_ENABLED say,
+// otherwise the log mailer would answer "email sent" and send nothing.
+func TestProductionRequiresAMailerWhateverTheSwitches(t *testing.T) {
+	for _, notifications := range []bool{true, false} {
+		for _, signup := range []bool{true, false} {
+			cfg := validProductionConfig()
+			cfg.Notifications.Enabled = notifications
+			cfg.Signup.Enabled = signup
+			cfg.Notifications.SMTP = appconfig.SMTPConfig{Port: 587}
+			err := cfg.Validate()
+			if err == nil || !strings.Contains(err.Error(), "notifications.smtp.host") {
+				t.Fatalf("notifications=%v signup=%v: no mailer err=%v", notifications, signup, err)
+			}
+			cfg.Notifications.SMTP = appconfig.SMTPConfig{Host: "smtp.example.com", Port: 587}
+			if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "notifications.smtp.from") {
+				t.Fatalf("notifications=%v signup=%v: smtp without from err=%v", notifications, signup, err)
+			}
+			cfg.Notifications.SMTP = appconfig.SMTPConfig{Port: 587}
+			cfg.Notifications.Resend = appconfig.ResendConfig{APIKey: "re_test_key_not_real", From: "no-reply@example.test"}
+			if err := cfg.Validate(); err != nil {
+				t.Fatalf("notifications=%v signup=%v: resend configured: %v", notifications, signup, err)
+			}
+		}
+	}
+}
+
+func TestDevelopmentAllowsTheLogMailer(t *testing.T) {
+	cfg := appconfig.Defaults()
+	cfg.Database.Password = "secret-password-value"
+	cfg.Database.SSLMode = "disable"
+	cfg.Runtime.Environment = "development"
+	cfg.Signup.Enabled = true
 	cfg.Notifications.SMTP = appconfig.SMTPConfig{Port: 587}
 	if err := cfg.Validate(); err != nil {
-		t.Fatalf("disabled notifications need no smtp: %v", err)
+		t.Fatalf("development without a mailer: %v", err)
 	}
 }
 
@@ -525,5 +592,70 @@ func TestSMTPPasswordNeverInErrors(t *testing.T) {
 	}
 	if strings.Contains(fmt.Sprintf("%v %+v", cfg.Notifications.SMTP, cfg.Notifications.SMTP), pw) {
 		t.Fatal("formatting SMTPConfig leaks the password")
+	}
+}
+
+func TestResendAndSignupConfigFromEnv(t *testing.T) {
+	t.Setenv("DB_PASSWORD", "secret-password-value")
+	t.Setenv("DB_SSLMODE", "disable")
+	t.Setenv("APP_ENV", "development")
+
+	cfg, err := appconfig.Load(appconfig.DatabaseConfig{})
+	if err != nil {
+		t.Fatalf("Load defaults: %v", err)
+	}
+	if cfg.Notifications.Resend.APIKey != "" || cfg.Notifications.Resend.From != "onboarding@resend.dev" || cfg.Signup.Enabled {
+		t.Fatalf("defaults resend=%v signup=%+v", cfg.Notifications.Resend, cfg.Signup)
+	}
+
+	t.Setenv("RESEND_API_KEY", "  re_test_key_not_real  ")
+	t.Setenv("RESEND_FROM", "Hachikapp <no-reply@example.test>")
+	t.Setenv("SIGNUP_ENABLED", "true")
+	cfg, err = appconfig.Load(appconfig.DatabaseConfig{})
+	if err != nil {
+		t.Fatalf("Load env: %v", err)
+	}
+	r := cfg.Notifications.Resend
+	if r.APIKey != "re_test_key_not_real" || r.From != "Hachikapp <no-reply@example.test>" || !cfg.Signup.Enabled {
+		t.Fatalf("resend=%v signup=%+v", r, cfg.Signup)
+	}
+
+	t.Setenv("SIGNUP_ENABLED", "maybe")
+	if _, err := appconfig.Load(appconfig.DatabaseConfig{}); err == nil || !strings.Contains(err.Error(), "signup.enabled") {
+		t.Fatalf("expected signup.enabled error, got %v", err)
+	}
+	t.Setenv("SIGNUP_ENABLED", "false")
+
+	t.Setenv("RESEND_FROM", "not an address")
+	if _, err := appconfig.Load(appconfig.DatabaseConfig{}); err == nil || !strings.Contains(err.Error(), "notifications.resend.from") {
+		t.Fatalf("expected resend.from error, got %v", err)
+	}
+}
+
+func TestProductionAcceptsResendInsteadOfSMTP(t *testing.T) {
+	cfg := validProductionConfig()
+	cfg.Notifications.Enabled = true
+	cfg.Notifications.SMTP = appconfig.SMTPConfig{Port: 587}
+	cfg.Notifications.Resend = appconfig.ResendConfig{APIKey: "re_test_key_not_real", From: "no-reply@example.test"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("resend configured: %v", err)
+	}
+}
+
+func TestResendKeyNeverInErrorsOrFormatting(t *testing.T) {
+	const key = "re_secret_key_not_real_value"
+	cfg := validProductionConfig()
+	cfg.Notifications.Resend = appconfig.ResendConfig{APIKey: key, From: "bad"}
+	err := cfg.Validate()
+	if err == nil || strings.Contains(err.Error(), key) {
+		t.Fatalf("err=%v", err)
+	}
+	r := cfg.Notifications.Resend
+	if strings.Contains(fmt.Sprintf("%v %+v %#v %s", r, r, r, r), key) {
+		t.Fatal("formatting ResendConfig leaks the key")
+	}
+	n := cfg.Notifications
+	if strings.Contains(fmt.Sprintf("%v %+v", n, n), key) {
+		t.Fatal("formatting NotificationsConfig leaks the key")
 	}
 }
