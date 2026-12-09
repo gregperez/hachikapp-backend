@@ -195,7 +195,8 @@ func (a *Application) wire(opts Options) error {
 	// One settings service is the signup switch and the password policy of
 	// every password creation and change: each asks it per request, so an
 	// admin's change in Ajustes applies without a restart.
-	settingsUseCase := services.NewSettingsService(settingsStore, recorder, opts.Config.Signup.Enabled)
+	settingsUseCase := services.NewSettingsService(settingsStore, recorder, opts.Config.Signup.Enabled).
+		WithLogger(a.Logger)
 	userUseCase := services.NewUserService(users, validation, recorder, blocklist).
 		WithAccess(accessStore).
 		WithPasswordPolicy(settingsUseCase)

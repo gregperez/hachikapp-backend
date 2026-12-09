@@ -218,8 +218,13 @@ when the settings cannot be read). The default of 8 is below the 15 that NIST SP
 passwords alone should set at least 15. Raising N does not invalidate existing
 passwords; it applies the next time each one is set. The service also rejects contextual terms
 (such as the user's name or email components) and entries in an offline
-blocklist. `AUTH_PASSWORD_BLOCKLIST` replaces the built-in starter list with a
-comma-separated, deployment-owned list. Never send candidate passwords or
+blocklist. The built-in list (`appconfig.DefaultPasswordBlocklist`, a few
+hundred of the most common 8–14 character passwords plus a few phrases) is
+only a starter. Matching is on the whole password, trimmed, NFKC-normalized
+and lower-cased. `AUTH_PASSWORD_BLOCKLIST` adds a comma-separated,
+deployment-owned list to it (it no longer replaces it). Production should add
+a larger list of breached or common passwords there, especially while the
+minimum stays at 8. Never send candidate passwords or
 their hashes to a remote service from the request path.
 
 authBase creates Argon2id hashes with 19 MiB memory, 2 iterations, parallelism

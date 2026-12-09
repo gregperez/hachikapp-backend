@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/gregperez/hachikapp-backend/internal/core"
@@ -15,6 +16,7 @@ type SettingsService struct {
 	store         ports.SettingsPort
 	audit         ports.SettingsAuditor
 	signupDefault bool
+	logger        *slog.Logger
 	now           func() time.Time
 }
 
@@ -24,7 +26,20 @@ func NewSettingsService(store ports.SettingsPort, audit ports.SettingsAuditor, s
 	if audit == nil {
 		audit = ports.NoopSettingsAuditor{}
 	}
-	return &SettingsService{store: store, audit: audit, signupDefault: signupDefault, now: time.Now}
+	return &SettingsService{
+		store: store, audit: audit, signupDefault: signupDefault,
+		logger: slog.New(slog.DiscardHandler), now: time.Now,
+	}
+}
+
+// WithLogger sets where unreadable-settings fallbacks are logged; nil
+// discards them.
+func (s *SettingsService) WithLogger(logger *slog.Logger) *SettingsService {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	s.logger = logger
+	return s
 }
 
 var (
@@ -57,10 +72,14 @@ func (s *SettingsService) SignupEnabled(ctx context.Context) bool {
 }
 
 // PasswordMinLength returns the minimum password length in force right now.
-// Any read failure falls back to domain.DefaultMinPasswordRunes.
+// Any read failure falls back to domain.DefaultMinPasswordRunes and is
+// logged as a warning with the class of the error only (its text may carry
+// connection details).
 func (s *SettingsService) PasswordMinLength(ctx context.Context) int {
 	settings, err := s.Get(ctx)
 	if err != nil {
+		s.logger.WarnContext(ctx, "settings unreadable; using the default minimum password length",
+			"error_class", domain.ErrorClass(err))
 		return domain.DefaultMinPasswordRunes
 	}
 	return settings.PasswordMinOn()

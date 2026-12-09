@@ -1,8 +1,11 @@
 package services_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/gregperez/hachikapp-backend/internal/core/domain"
@@ -431,5 +434,30 @@ func TestSettingsServicePasswordMinLengthFallsBackToDefault(t *testing.T) {
 	}
 	if got := services.NewSettingsService(&memSettings{err: domain.ErrNotFound}, nil, false).PasswordMinLength(context.Background()); got != 8 {
 		t.Fatalf("missing row means defaults, got %d", got)
+	}
+}
+
+// An unreadable settings row still gives the default minimum of 8, and the
+// failure is logged as a warning with the error class only.
+func TestSettingsServicePasswordMinLogsUnreadableSettings(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	store := &memSettings{err: errors.New("dial tcp db.example.test: password=s3cret refused")}
+	svc := services.NewSettingsService(store, nil, false).
+		WithLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+	if got := svc.MinLength(context.Background()); got != domain.DefaultMinPasswordRunes {
+		t.Fatalf("MinLength=%d, want %d", got, domain.DefaultMinPasswordRunes)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "level=WARN") || !strings.Contains(out, "error_class=") {
+		t.Fatalf("log=%q, want a WARN with the error class", out)
+	}
+	if strings.Contains(out, "s3cret") || strings.Contains(out, "db.example.test") {
+		t.Fatalf("log leaks the error text: %q", out)
+	}
+
+	// Without a logger the fallback still works and nothing panics.
+	if got := services.NewSettingsService(store, nil, false).MinLength(context.Background()); got != 8 {
+		t.Fatalf("no logger: MinLength=%d", got)
 	}
 }

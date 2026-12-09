@@ -218,12 +218,7 @@ func Defaults() Config {
 			GinMode:     "",
 		},
 		Auth: AuthConfig{
-			PasswordBlocklist: []string{
-				"passwordpassword",
-				"correct horse battery staple",
-				"qwertyuiopasdfgh",
-				"letmeinletmein",
-			},
+			PasswordBlocklist:      DefaultPasswordBlocklist(),
 			LoginAccountLimit:      5,
 			LoginOriginLimit:       20,
 			RefreshFamilyLimit:     10,

@@ -125,8 +125,9 @@ func applyEnv(cfg *Config) error {
 	setStr(&cfg.Runtime.LogLevel, "LOG_LEVEL")
 	setStr(&cfg.Runtime.GinMode, "GIN_MODE")
 
+	// AUTH_PASSWORD_BLOCKLIST adds deployment entries to the built-in list.
 	if v := os.Getenv("AUTH_PASSWORD_BLOCKLIST"); v != "" {
-		cfg.Auth.PasswordBlocklist = splitCSV(v)
+		cfg.Auth.PasswordBlocklist = append(cfg.Auth.PasswordBlocklist, splitCSV(v)...)
 	}
 	if err := setInt(&cfg.Auth.LoginAccountLimit, "AUTH_LOGIN_ACCOUNT_LIMIT"); err != nil {
 		return err

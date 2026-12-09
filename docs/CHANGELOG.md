@@ -24,7 +24,6 @@
 - `GET /v1/public/config` also returns `passwordMinLength` (effective
   integer, still `Cache-Control: no-store`), so the web front end shows the
   same minimum the server applies.
-
 - Public signup switch in Ajustes. Migration `000025` (nullable
   `app_settings.signup_enabled`). `GET/PUT /v1/settings` carry the effective
   `signupEnabled`; `PUT` without the key keeps the stored value. The signup,
@@ -159,6 +158,11 @@
   `domain.MinPasswordRunes` (15) is gone: use `domain.ValidatePasswordMin`
   with the live value, or `domain.ValidatePasswordContext`, which applies
   `domain.DefaultMinPasswordRunes` (8).
+- The built-in offline password blocklist now holds a few hundred of the
+  most common 8–14 character passwords (`12345678`, `password1`, `qwertyui`,
+  `iloveyou`, `p@ssw0rd`, ...), so they stay rejected at the new default
+  minimum. `AUTH_PASSWORD_BLOCKLIST` now adds entries to the built-in list
+  instead of replacing it; production should add a larger list there.
 - **Production now requires a mailer**: `RESEND_API_KEY` (+ `RESEND_FROM`),
   or `SMTP_HOST` and `SMTP_FROM`, whatever `NOTIFICATIONS_ENABLED` and
   `SIGNUP_ENABLED` say (password recovery is always on). Without one the

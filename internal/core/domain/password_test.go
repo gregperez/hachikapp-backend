@@ -36,7 +36,7 @@ func TestValidatePasswordContext(t *testing.T) {
 		{name: "spaces allowed", pwd: "  a long pass phrase  "},
 		{name: "common password", pwd: "correct horse battery staple", wantErr: true},
 		{name: "context name", pwd: "safe-ada-lovelace-passphrase", terms: []string{"Ada Lovelace"}, wantErr: true},
-		{name: "context email", pwd: "something-wilson-safe", terms: []string{"wilson@example.com"}, wantErr: true},
+		{name: "context email", pwd: "something-wilson-safe", terms: []string{"wilson@example.test"}, wantErr: true},
 		{name: "oversized bytes", pwd: strings.Repeat("界", 128) + strings.Repeat("\u0301", 700), wantErr: true},
 	}
 	blocklist := testBlocklist{"correct horse battery staple": {}}
@@ -84,7 +84,7 @@ func TestValidatePasswordMin(t *testing.T) {
 		{name: "floor accepted with a low minimum", pwd: strings.Repeat("a", 8), min: 4},
 		{name: "maximum stays 128", pwd: strings.Repeat("z", 129), min: 8, wantErr: true},
 		{name: "blocklist still applies", pwd: "correct horse battery staple", min: 8, wantErr: true},
-		{name: "context terms still apply", pwd: "something-wilson-safe", min: 8, terms: []string{"wilson@example.com"}, wantErr: true},
+		{name: "context terms still apply", pwd: "something-wilson-safe", min: 8, terms: []string{"wilson@example.test"}, wantErr: true},
 	}
 	blocklist := testBlocklist{"correct horse battery staple": {}}
 	for _, tc := range cases {
