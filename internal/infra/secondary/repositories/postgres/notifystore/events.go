@@ -18,7 +18,8 @@ import (
 // scan merge into that pending scan email instead of sending their own, as long
 // as it has not been claimed or attempted yet; the in-app notice is always
 // created. It must run inside a transaction (the grouping lock only holds there).
-// Vaccine reminders and access notices are never grouped and send immediately.
+// Vaccine and deworming reminders and access notices are never grouped and send
+// immediately.
 // Walker comments never get an email, even when draft.Email is set.
 // draft.TagID, scanID and messageID may be empty (stored as NULL); the
 // notifications_target_chk constraint says which kinds need a tag or vaccine.
@@ -37,12 +38,12 @@ RETURNING id::text`, draft.UserID, string(draft.Kind), draft.PetID, nullable(dra
 		return nil
 	}
 	nextAttempt := now
-	switch draft.Kind {
-	case domain.NotificationTagScanned:
+	switch {
+	case draft.Kind == domain.NotificationTagScanned:
 		nextAttempt = now.Add(domain.FirstEmailDelay)
-	case domain.NotificationVaccineDueSoon, domain.NotificationVaccineDue, domain.NotificationVaccineOverdue,
-		domain.NotificationAccessRequested, domain.NotificationAccessDecided:
-		// Vaccine reminders and access notices never group: they send right away.
+	case draft.Kind.IsVaccine(), draft.Kind.IsDeworming(),
+		draft.Kind == domain.NotificationAccessRequested, draft.Kind == domain.NotificationAccessDecided:
+		// Dose reminders and access notices never group: they send right away.
 	default:
 		grouped, err := groupIntoScanEmail(ctx, tx, draft, scanID, now)
 		if err != nil {

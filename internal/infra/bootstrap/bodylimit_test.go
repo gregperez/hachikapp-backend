@@ -36,7 +36,11 @@ func TestEngineBodyLimitExemptsOnlyCertificate(t *testing.T) {
 	for path, want := range map[string]int{
 		"/v1/pets/p/vaccines/v/certificate": http.StatusNoContent,
 		"/v1/pets/p/vaccines/v/photo":       http.StatusRequestEntityTooLarge,
-		"/v1/pets":                          http.StatusRequestEntityTooLarge,
+		"/v1/pets/p/dewormings/d/photo":     http.StatusRequestEntityTooLarge,
+		// Dewormings have no certificate: no exemption either.
+		"/v1/pets/p/dewormings/d/certificate":        http.StatusRequestEntityTooLarge,
+		"/v1/shared/pets/p/dewormings/d/certificate": http.StatusRequestEntityTooLarge,
+		"/v1/pets": http.StatusRequestEntityTooLarge,
 	} {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, path, bytes.NewReader(body)))

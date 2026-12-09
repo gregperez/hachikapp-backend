@@ -22,14 +22,24 @@ const (
 	EditPetBase           Capability = "edit_pet_base"
 )
 
+// Deworming capabilities mirror the vaccine ones above, grant for grant.
+const (
+	ViewDewormings            Capability = "view_dewormings"
+	RegisterSignedDeworming   Capability = "register_signed_deworming"
+	EditOwnUnsignedDewormings Capability = "edit_own_unsigned_dewormings"
+	EditSignedDewormings      Capability = "edit_signed_dewormings"
+)
+
 var capabilities = map[domain.AccountType]map[Capability]bool{
 	domain.AccountOwner: {
 		ViewBase: true, ViewChip: true, ViewAddress: true, ViewOwnerPhone: true,
 		ViewVaccines: true, EditOwnUnsignedDoses: true, EditPetBase: true,
+		ViewDewormings: true, EditOwnUnsignedDewormings: true,
 	},
 	domain.AccountVet: {
 		ViewBase: true, ViewChip: true, ViewVaccines: true,
 		RegisterSignedVaccine: true, EditSignedDoses: true,
+		ViewDewormings: true, RegisterSignedDeworming: true, EditSignedDewormings: true,
 	},
 	domain.AccountWalker: {
 		ViewBase: true, ViewOwnerPhone: true, PostComment: true,
@@ -41,7 +51,8 @@ func AllCapabilities() []Capability {
 	return []Capability{
 		ViewBase, ViewChip, ViewAddress, ViewOwnerPhone, ViewVaccines,
 		RegisterSignedVaccine, EditOwnUnsignedDoses, EditSignedDoses,
-		PostComment, EditPetBase,
+		ViewDewormings, RegisterSignedDeworming, EditOwnUnsignedDewormings,
+		EditSignedDewormings, PostComment, EditPetBase,
 	}
 }
 
@@ -62,6 +73,7 @@ type FieldSet struct {
 	OwnerPhones      bool // primary and alternate
 	SecondOwner      bool // name and phone
 	Vaccines         bool
+	Dewormings       bool
 	Surgeries        bool
 	Weight           bool
 	BirthDate        bool
@@ -72,11 +84,11 @@ var fields = map[domain.AccountType]FieldSet{
 	domain.AccountOwner: {
 		Photo: true, Traits: true, Chip: true, Address: true, Comuna: true,
 		OwnerName: true, OwnerPhones: true, SecondOwner: true, Vaccines: true,
-		Surgeries: true, Weight: true, BirthDate: true, PublicVisibility: true,
+		Dewormings: true, Surgeries: true, Weight: true, BirthDate: true, PublicVisibility: true,
 	},
 	domain.AccountVet: {
 		Photo: true, Traits: true, Chip: true, OwnerName: true, Vaccines: true,
-		Surgeries: true, Weight: true, BirthDate: true,
+		Dewormings: true, Surgeries: true, Weight: true, BirthDate: true,
 	},
 	domain.AccountWalker: {
 		Photo: true, Traits: true, OwnerName: true, OwnerPhones: true, SecondOwner: true,

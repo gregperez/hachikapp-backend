@@ -8,19 +8,26 @@ import (
 )
 
 // Vaccine limits. They mirror the CHECK constraints of migration 000022.
+// They apply to both dose kinds.
 const (
 	MaxVaccineNameLength  = 80
 	MaxVaccineVetLength   = 80
 	MaxVaccinePlaceLength = 120
 	MaxVaccineWeeks       = 52
 	MaxVaccineMonths      = 36
-	MaxVaccinesPerPet     = 200
+	// MaxDosesPerPetKind caps the records of one kind (vaccines, dewormings) per pet.
+	MaxDosesPerPetKind = 200
+	// MaxVaccinesPerPet is the historical name of MaxDosesPerPetKind.
+	MaxVaccinesPerPet = MaxDosesPerPetKind
 
 	maxManualDueYears   = 5
 	dueSoonWindowDays   = 14
 	reminderHour        = 9
 	reminderLeadDays    = 7
 	reminderOverdueDays = 7
+	// shortCycleWeeks is the longest deworming cycle that skips the due_soon
+	// reminder (one month counts as four weeks).
+	shortCycleWeeks     = 4
 	vaccineFieldName    = "name"
 	vaccineFieldApplied = "appliedOn"
 	vaccineFieldKind    = "periodKind"
@@ -35,12 +42,31 @@ const (
 const MaxVaccineSignatureLength = 160
 
 var (
-	// ErrVaccineLimitReached is returned when a pet already has MaxVaccinesPerPet doses (maps to HTTP 409).
+	// ErrVaccineLimitReached is returned when a pet already has MaxDosesPerPetKind vaccines (maps to HTTP 409).
 	ErrVaccineLimitReached = errors.New("vaccine limit reached")
+	// ErrDewormingLimitReached is returned when a pet already has MaxDosesPerPetKind dewormings (maps to HTTP 409).
+	ErrDewormingLimitReached = errors.New("deworming limit reached")
 	// ErrVaccineLocked is returned when the owner tries to change or delete a
 	// dose signed by a vet, or its files (maps to HTTP 409).
 	ErrVaccineLocked = errors.New("vaccine is locked")
 )
+
+// DoseKind tells vaccines and dewormings apart. Both share the pet_vaccines
+// tables (historical name); each kind has its own series, limit and notices.
+type DoseKind string
+
+const (
+	DoseVaccine   DoseKind = "vaccine"
+	DoseDeworming DoseKind = "deworming"
+)
+
+// OrDefault returns the kind, or DoseVaccine for the zero value.
+func (k DoseKind) OrDefault() DoseKind {
+	if k == "" {
+		return DoseVaccine
+	}
+	return k
+}
 
 type VaccinePeriodKind string
 
@@ -82,13 +108,14 @@ type VaccineInput struct {
 	Version     int64
 }
 
-// Vaccine is one applied dose. AppliedOn and NextDueOn are calendar dates held
+// Vaccine is one applied dose of either kind (the zero Kind is a vaccine). AppliedOn and NextDueOn are calendar dates held
 // as 00:00 UTC so a PostgreSQL date round-trips unchanged. OwnerID is always
 // the pet's owner; a dose signed by a vet carries the vet's account in
 // RecordedBy (empty once that account is deleted) and a copy of the signature,
 // taken from the vet's profile when signing, in RecordedByLabel.
 type Vaccine struct {
 	ID, PetID, OwnerID, Name, SeriesKey string
+	Kind                                DoseKind
 	AppliedOn                           time.Time
 	PeriodKind                          VaccinePeriodKind
 	PeriodValue                         *int
@@ -220,6 +247,23 @@ func ValidateVaccineInput(in VaccineInput, today time.Time) error {
 	return &PetValidationError{Issues: issues}
 }
 
+// ValidateDoseInput validates in like ValidateVaccineInput and also rejects
+// a single dose for dewormings (field periodKind, code invalid): a deworming
+// that does not repeat has nothing to remind.
+func ValidateDoseInput(kind DoseKind, in VaccineInput, today time.Time) error {
+	err := ValidateVaccineInput(in, today)
+	if kind.OrDefault() != DoseDeworming || NormalizeVaccineInput(in).PeriodKind != PeriodSingle {
+		return err
+	}
+	var ve *PetValidationError
+	if !errors.As(err, &ve) {
+		ve = &PetValidationError{}
+	}
+	ve.Issues = append(ve.Issues, PetFieldIssue{Field: vaccineFieldKind, Code: "invalid"})
+	sortIssues(ve.Issues)
+	return ve
+}
+
 func checkVaccineText(value, field string, maxLen int, required bool, add func(string, string)) {
 	switch {
 	case value == "":
@@ -337,6 +381,34 @@ func ReminderTimes(nextDue time.Time, loc *time.Location) map[ReminderKind]time.
 		ReminderDueToday: at(0),
 		ReminderOverdue:  at(reminderOverdueDays),
 	}
+}
+
+// ReminderTimesFor returns the reminders of dose v (none without a next due
+// date). Vaccines get the three of ReminderTimes. Dewormings with a cycle of
+// four weeks or less (one month counts as four weeks) skip due_soon, so a
+// monthly product does not send three emails a month.
+func ReminderTimesFor(v Vaccine, loc *time.Location) map[ReminderKind]time.Time {
+	if v.NextDueOn == nil {
+		return map[ReminderKind]time.Time{}
+	}
+	times := ReminderTimes(*v.NextDueOn, loc)
+	if v.Kind.OrDefault() == DoseDeworming && shortCycle(v.PeriodKind, v.PeriodValue) {
+		delete(times, ReminderDueSoon)
+	}
+	return times
+}
+
+func shortCycle(kind VaccinePeriodKind, value *int) bool {
+	if value == nil {
+		return false
+	}
+	switch kind {
+	case PeriodWeeks:
+		return *value <= shortCycleWeeks
+	case PeriodMonths:
+		return *value <= 1
+	}
+	return false
 }
 
 // TodayIn returns the calendar date of now in loc as 00:00 UTC.

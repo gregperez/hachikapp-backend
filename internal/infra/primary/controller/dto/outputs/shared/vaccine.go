@@ -4,11 +4,12 @@ import "github.com/gregperez/hachikapp-backend/internal/core/domain"
 
 const vaccineDateLayout = "2006-01-02"
 
-// VaccineResponse is one dose as a vet sees it on a patient. It is an
-// explicit whitelist built from the domain view, never from the owner's DTO,
-// so a field added for owners does not reach vets. VetName and Place are the
-// texts stored with the dose; Locked is true for signed doses; SignedByMe
-// marks the doses the caller signed, the only ones it may change.
+// VaccineResponse is one dose (a vaccine or a deworming, by route) as a vet
+// sees it on a patient. It is an explicit whitelist built from the domain
+// view, never from the owner's DTO, so a field added for owners does not
+// reach vets. VetName and Place are the texts stored with the dose; Locked is
+// true for signed doses; SignedByMe marks the doses the caller signed, the
+// only ones it may change.
 type VaccineResponse struct {
 	ID              string `json:"id"`
 	Name            string `json:"name" example:"Antirrábica"`

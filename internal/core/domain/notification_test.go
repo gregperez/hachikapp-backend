@@ -99,3 +99,17 @@ func TestNotificationPayloadJSONOmitsTagFieldsForVaccine(t *testing.T) {
 		t.Fatalf("tag payload has vaccine fields: %s", raw)
 	}
 }
+
+func TestDewormingNotificationKinds(t *testing.T) {
+	for _, k := range []NotificationKind{NotificationDewormingDueSoon, NotificationDewormingDue, NotificationDewormingOverdue} {
+		if !k.IsDeworming() || k.IsVaccine() || !k.SendsEmail() {
+			t.Fatalf("%s: deworming=%v vaccine=%v email=%v", k, k.IsDeworming(), k.IsVaccine(), k.SendsEmail())
+		}
+	}
+	if NotificationVaccineDue.IsDeworming() || NotificationTagScanned.IsDeworming() {
+		t.Fatal("only deworming kinds are deworming")
+	}
+	if NotificationDewormingDueSoon != "deworming_due_soon" || NotificationDewormingDue != "deworming_due" || NotificationDewormingOverdue != "deworming_overdue" {
+		t.Fatal("wire values changed")
+	}
+}

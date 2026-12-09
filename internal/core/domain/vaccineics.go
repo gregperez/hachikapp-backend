@@ -10,24 +10,33 @@ const icsMaxLineOctets = 75
 
 // VaccineICS renders an RFC 5545 all-day event for the next dose, with alarms
 // 7 days before at 09:00 and on the day at 09:00. It returns ErrNotFound when
-// the dose has no next date.
+// the dose has no next date. A deworming gets its own title, PRODID and a UID
+// that never matches a vaccine's.
 func VaccineICS(v Vaccine, petName string, now time.Time) ([]byte, error) {
 	if v.NextDueOn == nil {
 		return nil, ErrNotFound
 	}
 	due := dateOnly(*v.NextDueOn)
+	prodID := "-//Hachikapp//Vacunas//ES"
+	uid := "vaccine-" + v.ID + "@hachikapp"
 	summary := "Vacuna " + v.Name + " de " + petName
 	description := "Próxima dosis. Última aplicación: " + dateOnly(v.AppliedOn).Format(vaccineDateLayout)
+	if v.Kind.OrDefault() == DoseDeworming {
+		prodID = "-//Hachikapp//Desparasitantes//ES"
+		uid = "deworming-" + v.ID + "@hachikapp"
+		summary = "Desparasitar a " + petName + ": " + v.Name
+		description = "Próxima desparasitación. Última aplicación: " + dateOnly(v.AppliedOn).Format(vaccineDateLayout)
+	}
 	if v.Place != "" {
 		description += ", " + v.Place
 	}
 	lines := []string{
 		"BEGIN:VCALENDAR",
 		"VERSION:2.0",
-		"PRODID:-//Hachikapp//Vacunas//ES",
+		"PRODID:" + prodID,
 		"CALSCALE:GREGORIAN",
 		"BEGIN:VEVENT",
-		"UID:vaccine-" + v.ID + "@hachikapp",
+		"UID:" + uid,
 		"DTSTAMP:" + now.UTC().Format("20060102T150405Z"),
 		"DTSTART;VALUE=DATE:" + due.Format("20060102"),
 		"DTEND;VALUE=DATE:" + due.AddDate(0, 0, 1).Format("20060102"),

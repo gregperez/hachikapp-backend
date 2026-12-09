@@ -414,3 +414,133 @@ func TestOwnerCanRegisterNewerDoseInSameSeriesAfterRevocation(t *testing.T) {
 }
 
 func intPtr(v int) *int { return &v }
+
+func TestVetDewormings_SignedAndLockedForOwner(t *testing.T) {
+	f := newVetVaccineFixture(t)
+	ctx := context.Background()
+	dewormings := f.vaccines.ForKind(domain.DoseDeworming)
+	f.give(accVet, domain.AccountVet, domain.AccessActive)
+	in := domain.VaccineInput{Name: "Antiparasitario interno", AppliedOn: "2026-05-02", PeriodKind: domain.PeriodMonths, PeriodValue: intPtr(3)}
+	signed, err := dewormings.CreateAsVet(ctx, accVet, accPetA, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if signed.Kind != domain.DoseDeworming || signed.RecordedBy != accVet || !signed.Locked || !signed.SignedByViewer ||
+		signed.RecordedByLabel != "Dra. Vera Soto, Clinica Sur" {
+		t.Fatalf("signed deworming=%+v", signed)
+	}
+
+	// The owner sees it among the dewormings only, locked.
+	owner, err := dewormings.List(ctx, accOwnerA, accPetA)
+	if err != nil || len(owner) != 1 || owner[0].ID != signed.ID || !owner[0].Locked {
+		t.Fatalf("owner dewormings=%+v err=%v", owner, err)
+	}
+	if got := f.ownerList(t); len(got) != 0 {
+		t.Fatalf("owner vaccines=%v", got)
+	}
+	edit := in
+	edit.Version = signed.Version
+	if _, err := dewormings.Update(ctx, accOwnerA, accPetA, signed.ID, edit); !errors.Is(err, domain.ErrVaccineLocked) {
+		t.Fatalf("owner update err=%v, want locked", err)
+	}
+	if err := dewormings.Delete(ctx, accOwnerA, accPetA, signed.ID); !errors.Is(err, domain.ErrVaccineLocked) {
+		t.Fatalf("owner delete err=%v, want locked", err)
+	}
+	if err := dewormings.PutPhoto(ctx, accOwnerA, accPetA, signed.ID, services.JPEGWithComment("x"), "a.jpg"); !errors.Is(err, domain.ErrVaccineLocked) {
+		t.Fatalf("owner photo err=%v, want locked", err)
+	}
+
+	// The vet edits its own deworming, adds a photo, never a certificate.
+	edit.Name = "Antiparasitario externo"
+	updated, err := dewormings.UpdateAsVet(ctx, accVet, accPetA, signed.ID, edit)
+	if err != nil || updated.Name != "Antiparasitario externo" || updated.Kind != domain.DoseDeworming {
+		t.Fatalf("vet update=%+v err=%v", updated, err)
+	}
+	if err := dewormings.PutPhotoAsVet(ctx, accVet, accPetA, signed.ID, services.JPEGWithComment("x"), "a.jpg"); err != nil {
+		t.Fatalf("vet photo: %v", err)
+	}
+	if _, err := dewormings.GetFileAsVet(ctx, accVet, accPetA, signed.ID, domain.VaccineFilePhoto); err != nil {
+		t.Fatalf("vet get photo: %v", err)
+	}
+	if err := dewormings.PutCertificateAsVet(ctx, accVet, accPetA, signed.ID, []byte("%PDF-1.4 x"), "c.pdf"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("vet certificate err=%v, want not found", err)
+	}
+	if _, err := dewormings.GetFileAsVet(ctx, accVet, accPetA, signed.ID, domain.VaccineFileCertificate); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("vet get certificate err=%v, want not found", err)
+	}
+	if err := dewormings.DeleteFileAsVet(ctx, accVet, accPetA, signed.ID, domain.VaccineFileCertificate); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("vet delete certificate err=%v, want not found", err)
+	}
+
+	// Single is rejected for the vet too.
+	single := domain.VaccineInput{Name: "Otro", AppliedOn: "2026-05-02", PeriodKind: domain.PeriodSingle}
+	var verr *domain.PetValidationError
+	if _, err := dewormings.CreateAsVet(ctx, accVet, accPetA, single); !errors.As(err, &verr) || verr.Issues[0].Field != "periodKind" {
+		t.Fatalf("vet single err=%v", err)
+	}
+
+	// The vet's vaccine routes do not reach the deworming, and vice versa.
+	if views, err := f.vaccines.ListAsVet(ctx, accVet, accPetA); err != nil || len(views) != 0 {
+		t.Fatalf("vet vaccines=%v err=%v", views, err)
+	}
+	if err := f.vaccines.DeleteAsVet(ctx, accVet, accPetA, signed.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("vaccine delete of deworming err=%v, want not found", err)
+	}
+	vaccine := f.vetCreate(t, accVet, yearlyDose("Antirrábica", "2026-05-02"))
+	if err := dewormings.DeleteAsVet(ctx, accVet, accPetA, vaccine.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("deworming delete of vaccine err=%v, want not found", err)
+	}
+	if _, err := dewormings.GetFileAsVet(ctx, accVet, accPetA, vaccine.ID, domain.VaccineFilePhoto); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("deworming file of vaccine err=%v, want not found", err)
+	}
+
+	if err := dewormings.DeleteAsVet(ctx, accVet, accPetA, signed.ID); err != nil {
+		t.Fatalf("vet delete: %v", err)
+	}
+}
+
+func TestVetDewormings_DeniedWithoutActiveVerifiedAccess(t *testing.T) {
+	f := newVetVaccineFixture(t)
+	ctx := context.Background()
+	dewormings := f.vaccines.ForKind(domain.DoseDeworming)
+	in := domain.VaccineInput{Name: "Collar", AppliedOn: "2026-05-02", PeriodKind: domain.PeriodMonths, PeriodValue: intPtr(6)}
+	f.give(accVet, domain.AccountVet, domain.AccessActive)
+	mine, err := dewormings.CreateAsVet(ctx, accVet, accPetA, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.give(accWalker, domain.AccountWalker, domain.AccessActive)
+	f.give(accVetSuspended, domain.AccountVet, domain.AccessActive)
+	f.give(accVet2, domain.AccountVet, domain.AccessPending)
+	for name, call := range map[string]func() error{
+		"walker":         func() error { _, err := dewormings.CreateAsVet(ctx, accWalker, accPetA, in); return err },
+		"unverified vet": func() error { _, err := dewormings.CreateAsVet(ctx, accVetSuspended, accPetA, in); return err },
+		"owner":          func() error { _, err := dewormings.CreateAsVet(ctx, accOwnerA, accPetA, in); return err },
+		"pending vet":    func() error { _, err := dewormings.CreateAsVet(ctx, accVet2, accPetA, in); return err },
+		"foreign pet":    func() error { _, err := dewormings.CreateAsVet(ctx, accVet, accPetB, in); return err },
+		"walker list":    func() error { _, err := dewormings.ListAsVet(ctx, accWalker, accPetA); return err },
+		"unverified list": func() error {
+			_, err := dewormings.ListAsVet(ctx, accVetSuspended, accPetA)
+			return err
+		},
+	} {
+		if err := call(); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("%s: err=%v, want not found", name, err)
+		}
+	}
+
+	// Losing the verification or the access closes the vet's own dose too.
+	f.setVerified(accVet, false)
+	if err := dewormings.DeleteAsVet(ctx, accVet, accPetA, mine.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("unverified vet delete err=%v, want not found", err)
+	}
+	f.setVerified(accVet, true)
+	f.setStatus(accVet, domain.AccessRevoked)
+	if _, err := dewormings.ListAsVet(ctx, accVet, accPetA); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("revoked vet list err=%v, want not found", err)
+	}
+	if got, err := dewormings.List(ctx, accOwnerA, accPetA); err != nil || len(got) != 1 || !got[0].Locked {
+		t.Fatalf("owner dewormings=%+v err=%v", got, err)
+	}
+}

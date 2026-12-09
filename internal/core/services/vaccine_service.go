@@ -12,11 +12,14 @@ import (
 	"github.com/gregperez/hachikapp-backend/internal/core/ports"
 )
 
-// VaccineService implements the owner-scoped vaccine use cases and the doses
-// vets sign on the pets shared with them. A signed dose is locked for the
-// owner (domain.ErrVaccineLocked); only the vet that signed it may change it,
-// while it keeps an active access and its verification.
+// VaccineService implements the owner-scoped dose use cases and the doses
+// vets sign on the pets shared with them, for one dose kind: vaccines by
+// default, dewormings through ForKind. A signed dose is locked for the owner
+// (domain.ErrVaccineLocked); only the vet that signed it may change it, while
+// it keeps an active access and its verification. A dose of the other kind is
+// domain.ErrNotFound, and dewormings have no certificate.
 type VaccineService struct {
+	kind   domain.DoseKind
 	store  ports.VaccinePort
 	pets   ports.PetPort
 	access ports.AccessPort
@@ -39,7 +42,16 @@ func NewVaccineService(store ports.VaccinePort, pets ports.PetPort, loc *time.Lo
 			loc = time.UTC
 		}
 	}
-	return &VaccineService{store: store, pets: pets, loc: loc, now: func() time.Time { return time.Now().UTC() }}
+	return &VaccineService{kind: domain.DoseVaccine, store: store, pets: pets, loc: loc, now: func() time.Time { return time.Now().UTC() }}
+}
+
+// ForKind returns a shallow copy of the service for the dose kind (the zero
+// value is a vaccine). It shares the stores and clock; options applied to the
+// copy afterwards do not change s.
+func (s *VaccineService) ForKind(kind domain.DoseKind) *VaccineService {
+	c := *s
+	c.kind = kind.OrDefault()
+	return &c
 }
 
 // WithVetAccess enables the vet use cases. Without it every vet call is
@@ -65,7 +77,7 @@ func (s *VaccineService) List(ctx context.Context, ownerID, petID string) ([]dom
 // list returns the pet's doses with their status. viewerID, when set, marks
 // the doses that account signed.
 func (s *VaccineService) list(ctx context.Context, ownerID, petID, viewerID string) ([]domain.VaccineView, error) {
-	doses, err := s.store.List(ctx, ownerID, petID)
+	doses, err := s.store.List(ctx, ownerID, petID, s.kind)
 	if err != nil {
 		return nil, fmt.Errorf("list vaccines: %w", err)
 	}
@@ -129,7 +141,7 @@ func (s *VaccineService) Delete(ctx context.Context, ownerID, petID, id string) 
 	if err := s.unlocked(ctx, ownerID, petID, id); err != nil {
 		return err
 	}
-	return s.store.Delete(ctx, ownerID, petID, id, s.loc, s.now())
+	return s.store.Delete(ctx, ownerID, petID, s.kind, id, s.loc, s.now())
 }
 
 func (s *VaccineService) PutPhoto(ctx context.Context, ownerID, petID, id string, data []byte, filename string) error {
@@ -146,7 +158,11 @@ func (s *VaccineService) PutPhoto(ctx context.Context, ownerID, petID, id string
 	return s.putFile(ctx, ownerID, petID, id, f)
 }
 
+// PutCertificate is domain.ErrNotFound for dewormings, which have no certificate.
 func (s *VaccineService) PutCertificate(ctx context.Context, ownerID, petID, id string, data []byte, filename string) error {
+	if !s.validFileKind(domain.VaccineFileCertificate) {
+		return domain.ErrNotFound
+	}
 	if err := s.dose(ctx, ownerID, petID, id); err != nil {
 		return err
 	}
@@ -202,23 +218,23 @@ func (s *VaccineService) GetFile(ctx context.Context, ownerID, petID, id string,
 	if err := s.dose(ctx, ownerID, petID, id); err != nil {
 		return domain.VaccineFile{}, err
 	}
-	if !validKind(kind) {
+	if !s.validFileKind(kind) {
 		return domain.VaccineFile{}, domain.ErrNotFound
 	}
-	return s.store.GetFile(ctx, ownerID, petID, id, kind)
+	return s.store.GetFile(ctx, ownerID, petID, s.kind, id, kind)
 }
 
 func (s *VaccineService) DeleteFile(ctx context.Context, ownerID, petID, id string, kind domain.VaccineFileKind) error {
 	if err := s.dose(ctx, ownerID, petID, id); err != nil {
 		return err
 	}
-	if !validKind(kind) {
+	if !s.validFileKind(kind) {
 		return domain.ErrNotFound
 	}
 	if err := s.unlocked(ctx, ownerID, petID, id); err != nil {
 		return err
 	}
-	return s.store.DeleteFile(ctx, ownerID, petID, id, kind)
+	return s.store.DeleteFile(ctx, ownerID, petID, s.kind, id, kind)
 }
 
 func (s *VaccineService) Calendar(ctx context.Context, ownerID, petID, id string) ([]byte, error) {
@@ -229,17 +245,18 @@ func (s *VaccineService) Calendar(ctx context.Context, ownerID, petID, id string
 	if !isPetID(id) {
 		return nil, domain.ErrNotFound
 	}
-	v, err := s.store.Get(ctx, ownerID, petID, id)
+	v, err := s.store.Get(ctx, ownerID, petID, s.kind, id)
 	if err != nil {
 		return nil, err
 	}
 	return domain.VaccineICS(v, pet.Name, s.now())
 }
 
-// build normalizes and validates in and maps it to a dose ready to persist.
+// build normalizes and validates in and maps it to a dose of the service's
+// kind ready to persist.
 func (s *VaccineService) build(ownerID, petID string, in domain.VaccineInput) (domain.Vaccine, error) {
 	in = domain.NormalizeVaccineInput(in)
-	if err := domain.ValidateVaccineInput(in, domain.TodayIn(s.loc, s.now())); err != nil {
+	if err := domain.ValidateDoseInput(s.kind, in, domain.TodayIn(s.loc, s.now())); err != nil {
 		return domain.Vaccine{}, err
 	}
 	applied, err := time.Parse("2006-01-02", in.AppliedOn)
@@ -247,7 +264,7 @@ func (s *VaccineService) build(ownerID, petID string, in domain.VaccineInput) (d
 		return domain.Vaccine{}, fmt.Errorf("parse applied date: %w", err)
 	}
 	v := domain.Vaccine{
-		OwnerID: ownerID, PetID: petID, Name: in.Name, SeriesKey: domain.SeriesKey(in.Name),
+		Kind: s.kind, OwnerID: ownerID, PetID: petID, Name: in.Name, SeriesKey: domain.SeriesKey(in.Name),
 		AppliedOn: applied, PeriodKind: in.PeriodKind, PeriodValue: in.PeriodValue,
 		VetName: in.VetName, Place: in.Place,
 	}
@@ -265,7 +282,7 @@ func (s *VaccineService) build(ownerID, petID string, in domain.VaccineInput) (d
 
 // view computes the status of a freshly written dose against its series.
 func (s *VaccineService) view(ctx context.Context, v domain.Vaccine) (domain.VaccineView, error) {
-	doses, err := s.store.List(ctx, v.OwnerID, v.PetID)
+	doses, err := s.store.List(ctx, v.OwnerID, v.PetID, s.kind)
 	if err != nil {
 		return domain.VaccineView{}, fmt.Errorf("list vaccines: %w", err)
 	}
@@ -281,7 +298,7 @@ func (s *VaccineService) view(ctx context.Context, v domain.Vaccine) (domain.Vac
 
 func (s *VaccineService) putFile(ctx context.Context, ownerID, petID, id string, f domain.VaccineFile) error {
 	f.UpdatedAt = s.now().UTC().Truncate(time.Microsecond)
-	if err := s.store.PutFile(ctx, ownerID, petID, id, f); err != nil {
+	if err := s.store.PutFile(ctx, ownerID, petID, s.kind, id, f); err != nil {
 		return err
 	}
 	return nil
@@ -315,7 +332,7 @@ func (s *VaccineService) dose(ctx context.Context, ownerID, petID, id string) er
 // a vet. A signature never comes or goes after creation, so checking before
 // the write is enough.
 func (s *VaccineService) unlocked(ctx context.Context, ownerID, petID, id string) error {
-	v, err := s.store.Get(ctx, ownerID, petID, id)
+	v, err := s.store.Get(ctx, ownerID, petID, s.kind, id)
 	if err != nil {
 		return err
 	}
@@ -329,6 +346,11 @@ func versionRequired() error {
 	return &domain.PetValidationError{Issues: []domain.PetFieldIssue{{Field: "version", Code: "required"}}}
 }
 
-func validKind(k domain.VaccineFileKind) bool {
+// validFileKind reports whether doses of the service's kind have files of
+// kind k: vaccines a photo and a certificate, dewormings only a photo.
+func (s *VaccineService) validFileKind(k domain.VaccineFileKind) bool {
+	if s.kind == domain.DoseDeworming {
+		return k == domain.VaccineFilePhoto
+	}
 	return k == domain.VaccineFilePhoto || k == domain.VaccineFileCertificate
 }

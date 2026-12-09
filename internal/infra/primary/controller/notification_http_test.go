@@ -260,3 +260,33 @@ func TestAccessNotificationResponseCarriesKindAndPayload(t *testing.T) {
 		}
 	}
 }
+
+// A deworming notice reaches the bell with its kind, the dose id and the
+// product name, so the frontend can word it and link #desparasitantes.
+func TestDewormingNotificationResponseCarriesProductAndDose(t *testing.T) {
+	for _, kind := range []domain.NotificationKind{
+		domain.NotificationDewormingDueSoon, domain.NotificationDewormingDue, domain.NotificationDewormingOverdue,
+	} {
+		raw, err := json.Marshal(toNotificationResponse(domain.Notification{
+			ID: testNotifID, PetID: "pet-1", VaccineID: "dose-1", Kind: kind,
+			Payload: domain.NotificationPayload{PetName: "Luna", ProductName: "Antiparasitario interno", DueOn: "2027-03-15", AppliedOn: "2026-12-15"},
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		p, _ := got["payload"].(map[string]any)
+		if got["kind"] != string(kind) || got["vaccineId"] != "dose-1" || p["productName"] != "Antiparasitario interno" || p["dueOn"] != "2027-03-15" {
+			t.Fatalf("response = %s", raw)
+		}
+		if _, ok := p["vaccineName"]; ok {
+			t.Fatalf("deworming payload carries vaccineName: %s", raw)
+		}
+		if _, ok := got["tagId"]; ok {
+			t.Fatalf("tagId present: %s", raw)
+		}
+	}
+}

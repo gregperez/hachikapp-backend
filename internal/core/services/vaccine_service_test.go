@@ -23,29 +23,31 @@ func newMemVaccines() *memVaccines {
 	return &memVaccines{files: map[string]domain.VaccineFile{}}
 }
 
-func (m *memVaccines) List(_ context.Context, ownerID, petID string) ([]domain.Vaccine, error) {
+func (m *memVaccines) List(_ context.Context, ownerID, petID string, kind domain.DoseKind) ([]domain.Vaccine, error) {
 	m.calls++
 	out := []domain.Vaccine{}
 	for _, v := range m.doses {
-		if v.OwnerID == ownerID && v.PetID == petID {
+		if v.OwnerID == ownerID && v.PetID == petID && v.Kind.OrDefault() == kind {
 			out = append(out, v)
 		}
 	}
 	return out, nil
 }
 
-func (m *memVaccines) find(ownerID, petID, id string) int {
+// find returns the index of the dose of that kind, like the store's kind
+// filter (a dose of the other kind is not found).
+func (m *memVaccines) find(ownerID, petID string, kind domain.DoseKind, id string) int {
 	for i, v := range m.doses {
-		if v.ID == id && v.OwnerID == ownerID && v.PetID == petID {
+		if v.ID == id && v.OwnerID == ownerID && v.PetID == petID && v.Kind.OrDefault() == kind {
 			return i
 		}
 	}
 	return -1
 }
 
-func (m *memVaccines) Get(_ context.Context, ownerID, petID, id string) (domain.Vaccine, error) {
+func (m *memVaccines) Get(_ context.Context, ownerID, petID string, kind domain.DoseKind, id string) (domain.Vaccine, error) {
 	m.calls++
-	i := m.find(ownerID, petID, id)
+	i := m.find(ownerID, petID, kind, id)
 	if i < 0 {
 		return domain.Vaccine{}, domain.ErrNotFound
 	}
@@ -58,6 +60,7 @@ func (m *memVaccines) Create(_ context.Context, v domain.Vaccine, _ *time.Locati
 		return domain.Vaccine{}, errors.New("next_due_on required for non-single doses")
 	}
 	m.seq++
+	v.Kind = v.Kind.OrDefault()
 	v.ID = "11111111-0000-4000-8000-" + strings.Repeat("0", 11) + string(rune('0'+m.seq))
 	v.Version, v.CreatedAt, v.UpdatedAt = 1, now, now
 	m.doses = append([]domain.Vaccine{v}, m.doses...)
@@ -66,10 +69,11 @@ func (m *memVaccines) Create(_ context.Context, v domain.Vaccine, _ *time.Locati
 
 func (m *memVaccines) Update(_ context.Context, v domain.Vaccine, expected int64, _ *time.Location, now time.Time) (domain.Vaccine, error) {
 	m.calls++
-	i := m.find(v.OwnerID, v.PetID, v.ID)
+	i := m.find(v.OwnerID, v.PetID, v.Kind.OrDefault(), v.ID)
 	if i < 0 {
 		return domain.Vaccine{}, domain.ErrNotFound
 	}
+	v.Kind = v.Kind.OrDefault()
 	// Like the store: the signer never changes.
 	switch stored := m.doses[i]; {
 	case v.RecordedBy == "" && stored.Signed():
@@ -86,9 +90,9 @@ func (m *memVaccines) Update(_ context.Context, v domain.Vaccine, expected int64
 	return v, nil
 }
 
-func (m *memVaccines) Delete(_ context.Context, ownerID, petID, id string, _ *time.Location, _ time.Time) error {
+func (m *memVaccines) Delete(_ context.Context, ownerID, petID string, kind domain.DoseKind, id string, _ *time.Location, _ time.Time) error {
 	m.calls++
-	i := m.find(ownerID, petID, id)
+	i := m.find(ownerID, petID, kind, id)
 	if i < 0 {
 		return domain.ErrNotFound
 	}
@@ -96,27 +100,27 @@ func (m *memVaccines) Delete(_ context.Context, ownerID, petID, id string, _ *ti
 	return nil
 }
 
-func (m *memVaccines) PutFile(_ context.Context, ownerID, petID, id string, f domain.VaccineFile) error {
+func (m *memVaccines) PutFile(_ context.Context, ownerID, petID string, kind domain.DoseKind, id string, f domain.VaccineFile) error {
 	m.calls++
-	if m.find(ownerID, petID, id) < 0 {
+	if m.find(ownerID, petID, kind, id) < 0 {
 		return domain.ErrNotFound
 	}
 	m.files[id+"/"+string(f.Kind)] = f
 	return nil
 }
 
-func (m *memVaccines) GetFile(_ context.Context, ownerID, petID, id string, kind domain.VaccineFileKind) (domain.VaccineFile, error) {
+func (m *memVaccines) GetFile(_ context.Context, ownerID, petID string, doseKind domain.DoseKind, id string, kind domain.VaccineFileKind) (domain.VaccineFile, error) {
 	m.calls++
 	f, ok := m.files[id+"/"+string(kind)]
-	if !ok || m.find(ownerID, petID, id) < 0 {
+	if !ok || m.find(ownerID, petID, doseKind, id) < 0 {
 		return domain.VaccineFile{}, domain.ErrNotFound
 	}
 	return f, nil
 }
 
-func (m *memVaccines) DeleteFile(_ context.Context, ownerID, petID, id string, kind domain.VaccineFileKind) error {
+func (m *memVaccines) DeleteFile(_ context.Context, ownerID, petID string, doseKind domain.DoseKind, id string, kind domain.VaccineFileKind) error {
 	m.calls++
-	if _, ok := m.files[id+"/"+string(kind)]; !ok || m.find(ownerID, petID, id) < 0 {
+	if _, ok := m.files[id+"/"+string(kind)]; !ok || m.find(ownerID, petID, doseKind, id) < 0 {
 		return domain.ErrNotFound
 	}
 	delete(m.files, id+"/"+string(kind))
@@ -405,5 +409,175 @@ func TestCalendarUsesPetName(t *testing.T) {
 	s := mustCreate(t, svc, petID, domain.VaccineInput{Name: "X", AppliedOn: "2026-03-01", PeriodKind: domain.PeriodSingle})
 	if _, err := svc.Calendar(ctx, ownerA, petID, s.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("single: %v", err)
+	}
+}
+
+func monthly(name, applied string, n int) domain.VaccineInput {
+	return domain.VaccineInput{Name: name, AppliedOn: applied, PeriodKind: domain.PeriodMonths, PeriodValue: &n}
+}
+
+func TestForKindKeepsTheOriginalService(t *testing.T) {
+	svc, store, petID := newTestVaccineService(t)
+	dewormings := svc.ForKind(domain.DoseDeworming)
+	if dewormings == svc {
+		t.Fatal("ForKind must return a copy")
+	}
+	d := mustCreate(t, dewormings, petID, monthly("Antiparasitario interno", "2026-09-01", 3))
+	v := mustCreate(t, svc, petID, yearly("Rabia", "2026-03-31"))
+	if d.Kind != domain.DoseDeworming || v.Kind != domain.DoseVaccine {
+		t.Fatalf("kinds deworming=%q vaccine=%q", d.Kind, v.Kind)
+	}
+	if store.doses[1].Kind != domain.DoseDeworming || store.doses[0].Kind != domain.DoseVaccine {
+		t.Fatalf("stored kinds=%q,%q", store.doses[0].Kind, store.doses[1].Kind)
+	}
+	if again := svc.ForKind(domain.DoseVaccine); again.kind != domain.DoseVaccine {
+		t.Fatalf("vaccine kind=%q", again.kind)
+	}
+	if def := svc.ForKind(""); def.kind != domain.DoseVaccine {
+		t.Fatalf("zero kind=%q, want vaccine", def.kind)
+	}
+}
+
+func TestDewormingCreateRejectsSingle(t *testing.T) {
+	svc, store, petID := newTestVaccineService(t)
+	dewormings := svc.ForKind(domain.DoseDeworming)
+	ctx := context.Background()
+	single := domain.VaccineInput{Name: "Antiparasitario", AppliedOn: "2026-09-01", PeriodKind: domain.PeriodSingle}
+	_, err := dewormings.Create(ctx, ownerA, petID, single)
+	var verr *domain.PetValidationError
+	if !errors.As(err, &verr) || len(verr.Issues) != 1 || verr.Issues[0].Field != "periodKind" || verr.Issues[0].Code != "invalid" {
+		t.Fatalf("create single: %v", err)
+	}
+	if store.calls != 0 {
+		t.Fatalf("store called %d times", store.calls)
+	}
+	d := mustCreate(t, dewormings, petID, monthly("Antiparasitario", "2026-09-01", 3))
+	if d.NextDueOn == nil || d.NextDueOn.Format("2006-01-02") != "2026-12-01" || d.Status == domain.StatusSingle {
+		t.Fatalf("deworming=%+v", d)
+	}
+	single.Version = d.Version
+	if _, err := dewormings.Update(ctx, ownerA, petID, d.ID, single); !errors.As(err, &verr) || verr.Issues[0].Field != "periodKind" {
+		t.Fatalf("update to single: %v", err)
+	}
+	// Vaccines keep single doses.
+	if _, err := svc.Create(ctx, ownerA, petID, domain.VaccineInput{Name: "X", AppliedOn: "2026-09-01", PeriodKind: domain.PeriodSingle}); err != nil {
+		t.Fatalf("vaccine single: %v", err)
+	}
+}
+
+func TestDewormingFilesArePhotoOnly(t *testing.T) {
+	svc, store, petID := newTestVaccineService(t)
+	dewormings := svc.ForKind(domain.DoseDeworming)
+	ctx := context.Background()
+	d := mustCreate(t, dewormings, petID, monthly("Collar", "2026-09-01", 6))
+	if err := dewormings.PutCertificate(ctx, ownerA, petID, d.ID, []byte("%PDF-1.4 x"), "c.pdf"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("put certificate: %v", err)
+	}
+	if _, ok := store.files[d.ID+"/certificate"]; ok {
+		t.Fatal("certificate stored")
+	}
+	// Even a certificate already in the store is not reachable.
+	store.files[d.ID+"/certificate"] = domain.VaccineFile{Kind: domain.VaccineFileCertificate}
+	if _, err := dewormings.GetFile(ctx, ownerA, petID, d.ID, domain.VaccineFileCertificate); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("get certificate: %v", err)
+	}
+	if err := dewormings.DeleteFile(ctx, ownerA, petID, d.ID, domain.VaccineFileCertificate); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("delete certificate: %v", err)
+	}
+	delete(store.files, d.ID+"/certificate")
+
+	if err := dewormings.PutPhoto(ctx, ownerA, petID, d.ID, jpegWithComment("GPS -33.4489"), "collar.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	f, err := dewormings.GetFile(ctx, ownerA, petID, d.ID, domain.VaccineFilePhoto)
+	if err != nil || f.ContentType != "image/jpeg" || f.Filename != "collar.jpg" || bytes.Contains(f.Data, []byte("GPS -33.4489")) {
+		t.Fatalf("photo=%+v err=%v", f.Filename, err)
+	}
+	if err := dewormings.DeleteFile(ctx, ownerA, petID, d.ID, domain.VaccineFilePhoto); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestKindsDoNotSeeEachOther(t *testing.T) {
+	svc, _, petID := newTestVaccineService(t)
+	dewormings := svc.ForKind(domain.DoseDeworming)
+	ctx := context.Background()
+	d := mustCreate(t, dewormings, petID, monthly("Rabia", "2026-09-01", 3))
+	v := mustCreate(t, svc, petID, yearly("Rabia", "2026-03-31"))
+	for name, c := range map[string]struct {
+		svc  *VaccineService
+		want string
+	}{"vaccines": {svc, v.ID}, "dewormings": {dewormings, d.ID}} {
+		list, err := c.svc.List(ctx, ownerA, petID)
+		if err != nil || len(list) != 1 || list[0].ID != c.want || list[0].Status != domain.StatusUpToDate {
+			t.Fatalf("%s list=%+v err=%v", name, list, err)
+		}
+	}
+	for name, c := range map[string]struct {
+		svc *VaccineService
+		id  string
+	}{"vaccine route with deworming id": {svc, d.ID}, "deworming route with vaccine id": {dewormings, v.ID}} {
+		in := yearly("Rabia", "2026-03-31")
+		in.Version = 1
+		if _, err := c.svc.Update(ctx, ownerA, petID, c.id, in); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("%s update: %v", name, err)
+		}
+		if err := c.svc.Delete(ctx, ownerA, petID, c.id); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("%s delete: %v", name, err)
+		}
+		if err := c.svc.PutPhoto(ctx, ownerA, petID, c.id, pngBytes, "a.png"); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("%s photo: %v", name, err)
+		}
+		if _, err := c.svc.Calendar(ctx, ownerA, petID, c.id); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("%s calendar: %v", name, err)
+		}
+	}
+}
+
+func TestDewormingForeignPetNotFound(t *testing.T) {
+	svc, store, petID := newTestVaccineService(t)
+	dewormings := svc.ForKind(domain.DoseDeworming)
+	ctx := context.Background()
+	if _, err := dewormings.Create(ctx, ownerB, petID, monthly("Collar", "2026-09-01", 6)); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := dewormings.List(ctx, ownerB, petID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("list: %v", err)
+	}
+	if err := dewormings.PutCertificate(ctx, ownerB, petID, "11111111-0000-4000-8000-000000000001", []byte("%PDF-1"), "a.pdf"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("certificate: %v", err)
+	}
+	if store.calls != 0 {
+		t.Fatalf("store called %d times", store.calls)
+	}
+}
+
+func TestDewormingCalendar(t *testing.T) {
+	svc, _, petID := newTestVaccineService(t)
+	dewormings := svc.ForKind(domain.DoseDeworming)
+	ctx := context.Background()
+	d := mustCreate(t, dewormings, petID, monthly("Antiparasitario interno", "2026-09-01", 3))
+	raw, err := dewormings.Calendar(ctx, ownerA, petID, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ics := strings.ReplaceAll(string(raw), "\r\n ", "") // unfold
+	for _, want := range []string{
+		"SUMMARY:Desparasitar a Luna: Antiparasitario interno\r\n",
+		"UID:deworming-" + d.ID + "@hachikapp\r\n",
+		"DTSTART;VALUE=DATE:20261201\r\n",
+	} {
+		if !strings.Contains(ics, want) {
+			t.Fatalf("ics lacks %q:\n%s", want, ics)
+		}
+	}
+	if strings.Contains(ics, "UID:vaccine-") || strings.Contains(ics, ":Vacuna") {
+		t.Fatalf("deworming ics looks like a vaccine one:\n%s", ics)
+	}
+	// Vaccines keep their calendar.
+	v := mustCreate(t, svc, petID, yearly("Rabia", "2026-03-31"))
+	vraw, err := svc.Calendar(ctx, ownerA, petID, v.ID)
+	if err != nil || !strings.Contains(string(vraw), "UID:vaccine-"+v.ID+"@hachikapp") || !strings.Contains(string(vraw), "SUMMARY:Vacuna Rabia de Luna") {
+		t.Fatalf("vaccine ics=%s err=%v", vraw, err)
 	}
 }

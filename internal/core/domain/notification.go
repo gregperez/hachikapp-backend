@@ -19,6 +19,12 @@ const (
 	NotificationVaccineDue     NotificationKind = "vaccine_due"
 	NotificationVaccineOverdue NotificationKind = "vaccine_overdue"
 
+	// Deworming reminders; like vaccine reminders they point at a dose
+	// (Notification.VaccineID).
+	NotificationDewormingDueSoon NotificationKind = "deworming_due_soon"
+	NotificationDewormingDue     NotificationKind = "deworming_due"
+	NotificationDewormingOverdue NotificationKind = "deworming_overdue"
+
 	// NotificationAccessRequested tells an owner that a vet asks for access to
 	// a pet (bell and email).
 	NotificationAccessRequested NotificationKind = "access_requested"
@@ -77,6 +83,15 @@ func (k NotificationKind) IsVaccine() bool {
 	return false
 }
 
+// IsDeworming reports whether the kind is a deworming reminder.
+func (k NotificationKind) IsDeworming() bool {
+	switch k {
+	case NotificationDewormingDueSoon, NotificationDewormingDue, NotificationDewormingOverdue:
+		return true
+	}
+	return false
+}
+
 // SendsEmail reports whether the kind may have an email delivery. Walker
 // comments are bell only (spec 10.4).
 func (k NotificationKind) SendsEmail() bool {
@@ -92,8 +107,10 @@ type NotificationPayload struct {
 	Location      *ScanLocation      `json:"location,omitempty"`
 	Message       *TagMessageSummary `json:"message,omitempty"`
 	PhoneRevealed bool               `json:"phoneRevealed,omitempty"`
-	// Vaccine reminders. Dates are "YYYY-MM-DD" strings to avoid timezone drift.
+	// Vaccine and deworming reminders. Dates are "YYYY-MM-DD" strings to avoid
+	// timezone drift. A vaccine carries VaccineName, a deworming ProductName.
 	VaccineName string `json:"vaccineName,omitempty"`
+	ProductName string `json:"productName,omitempty"`
 	DueOn       string `json:"dueOn,omitempty"`
 	AppliedOn   string `json:"appliedOn,omitempty"`
 	Place       string `json:"place,omitempty"`
@@ -128,7 +145,7 @@ type NotificationDraft struct {
 	PetID  string
 	// TagID is empty for vaccine, access and walker comment notices.
 	TagID string
-	// VaccineID is set instead of TagID for vaccine reminders.
+	// VaccineID is set instead of TagID for vaccine and deworming reminders.
 	VaccineID string
 	Kind      NotificationKind
 	Payload   NotificationPayload

@@ -29,7 +29,7 @@ func TestSignedDoseRoundTripsAndRemindersGoToOwner(t *testing.T) {
 	if sig.RecordedBy != vetID || sig.RecordedByLabel != signature || sig.OwnerID != f.ownerID || !sig.Signed() {
 		t.Fatalf("created signed dose=%+v", sig)
 	}
-	got, err := f.store.Get(ctx, f.ownerID, f.petID, sig.ID)
+	got, err := f.store.Get(ctx, f.ownerID, f.petID, domain.DoseVaccine, sig.ID)
 	if err != nil || got.RecordedBy != vetID || got.RecordedByLabel != signature {
 		t.Fatalf("get=%+v err=%v", got, err)
 	}
@@ -77,7 +77,7 @@ func TestSignedDoseUpdateKeepsSigner(t *testing.T) {
 	if _, err := f.store.Update(ctx, edit, sig.Version, f.loc, now); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("other vet update err=%v, want not found", err)
 	}
-	got, err := f.store.Get(ctx, f.ownerID, f.petID, sig.ID)
+	got, err := f.store.Get(ctx, f.ownerID, f.petID, domain.DoseVaccine, sig.ID)
 	if err != nil || got.Version != sig.Version || got.VetName != "Dra. Vera Soto" || got.RecordedByLabel != signature {
 		t.Fatalf("dose changed: %+v err=%v", got, err)
 	}
@@ -117,7 +117,7 @@ func TestSignedDoseSurvivesVetDeletionStillLocked(t *testing.T) {
 	if _, err := f.pool.Exec(ctx, `DELETE FROM public.users WHERE id = $1::uuid`, vetID); err != nil {
 		t.Fatal(err)
 	}
-	got, err := f.store.Get(ctx, f.ownerID, f.petID, sig.ID)
+	got, err := f.store.Get(ctx, f.ownerID, f.petID, domain.DoseVaccine, sig.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestDeleteSignedDoseRestoresPreviousReminders(t *testing.T) {
 	if f.pendingCount(t, own.ID) != 0 {
 		t.Fatal("owner dose should be superseded")
 	}
-	if err := f.store.Delete(ctx, f.ownerID, f.petID, sig.ID, f.loc, now); err != nil {
+	if err := f.store.Delete(ctx, f.ownerID, f.petID, domain.DoseVaccine, sig.ID, f.loc, now); err != nil {
 		t.Fatal(err)
 	}
 	f.expectScheduled(t, own.ID, date("2027-01-10"), allPending)

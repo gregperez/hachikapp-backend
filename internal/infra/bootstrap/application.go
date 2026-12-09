@@ -209,8 +209,7 @@ func (a *Application) wire(opts Options) error {
 	if err != nil {
 		return fmt.Errorf("load vaccine time zone: %w", err)
 	}
-	vaccineUseCase := services.NewVaccineService(vaccinestore.New(a.DB), petStore, vaccineLoc).
-		WithVetAccess(accessStore, accessStore)
+	vaccineUseCase, dewormingUseCase := newDoseUseCases(vaccinestore.New(a.DB), petStore, accessStore, accessStore, vaccineLoc)
 	tagStore := tagstore.New(a.DB)
 	tagUseCase := services.NewTagService(tagStore, petStore, rand.Reader)
 	publicTagUseCase := services.NewPublicTagService(tagStore, tagStore, petStore, photoStore, []byte(opts.Config.Public.VisitorPepper), rand.Reader).
@@ -356,6 +355,8 @@ func (a *Application) wire(opts Options) error {
 				Pets:           petUseCase,
 				Vaccines:       vaccineUseCase,
 				VetVaccines:    vaccineUseCase,
+				Dewormings:     dewormingUseCase,
+				VetDewormings:  dewormingUseCase,
 				Tags:           tagUseCase,
 				PublicTags:     publicTagUseCase,
 				Notifications:  notificationUseCase,
@@ -526,6 +527,8 @@ type routeDeps struct {
 	Pets           core.PetUseCase
 	Vaccines       core.VaccineUseCase
 	VetVaccines    core.VetVaccineUseCase
+	Dewormings     core.VaccineUseCase
+	VetDewormings  core.VetVaccineUseCase
 	Tags           core.TagUseCase
 	PublicTags     core.PublicTagUseCase
 	Notifications  core.NotificationUseCase
@@ -541,6 +544,16 @@ type routeDeps struct {
 	AccountLimiter ports.LoginLimiter
 	PublicBaseURL  string
 	VisitorPepper  []byte
+}
+
+// newDoseUseCases builds the vaccine service and its deworming twin over the
+// same stores. ForKind copies the service, so the vet access goes on first and
+// both copies carry it.
+func newDoseUseCases(store ports.VaccinePort, pets ports.PetPort, accessPort ports.AccessPort,
+	shared ports.SharedPort, loc *time.Location,
+) (vaccines, dewormings *services.VaccineService) {
+	vaccines = services.NewVaccineService(store, pets, loc).WithVetAccess(accessPort, shared)
+	return vaccines, vaccines.ForKind(domain.DoseDeworming)
 }
 
 func registerRoutes(r *gin.Engine, deps routeDeps) {
@@ -571,13 +584,17 @@ func registerRoutes(r *gin.Engine, deps routeDeps) {
 	controller.NewRoleController(deps.Authz, deps.Roles, r, deps.Translate).RunController()
 	controller.NewPetController(deps.Authz, deps.Pets, r, deps.Translate).RunController()
 	controller.NewVaccineController(deps.Authz, deps.Vaccines, r).RunController()
+	controller.NewVaccineControllerFor(domain.DoseDeworming, deps.Authz, deps.Dewormings, r).RunController()
 	controller.NewTagController(deps.Authz, deps.Tags, deps.PublicTags, deps.PublicBaseURL, r).RunController()
 	controller.NewNotificationController(deps.Authz, deps.Notifications, r).RunController()
 	controller.NewTagAdminController(deps.Authz, deps.Tags, deps.PublicBaseURL, r).RunController()
 	controller.NewPublicTagController(deps.PublicTags, deps.PublicLimiter, deps.OriginResolver, deps.VisitorPepper, r).RunController()
 	controller.NewAccessController(deps.Authz, deps.Access, deps.AccessLimiter, r).RunController()
 	controller.NewInvitationController(deps.Invitations, deps.PublicLimiter, deps.OriginResolver, deps.VisitorPepper, r).RunController()
-	controller.NewSharedController(deps.Authz, deps.Shared, r).WithVaccines(deps.VetVaccines).RunController()
+	controller.NewSharedController(deps.Authz, deps.Shared, r).
+		WithVaccines(deps.VetVaccines).
+		WithDewormings(deps.VetDewormings).
+		RunController()
 	controller.NewAccountController(deps.Signup, deps.Recovery, deps.SignupSwitch, deps.AccountLimiter,
 		deps.OriginResolver, deps.VisitorPepper, r).WithPasswordPolicy(deps.PasswordPolicy).RunController()
 }
