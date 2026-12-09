@@ -259,3 +259,61 @@ func problemCode(t *testing.T, w *httptest.ResponseRecorder) string {
 	}
 	return p.Code
 }
+
+// Signup stores the email lower-cased; login must still find the account
+// with the address as the person typed it.
+func TestAccountFlow_MixedCaseEmailLogsInAfterVerifying(t *testing.T) {
+	dsn, err := testdb.RequireURL()
+	if err != nil {
+		t.Skip(err.Error())
+	}
+	pool := openProbePool(t, dsn)
+	ctx := context.Background()
+	var migrated bool
+	if err := pool.QueryRow(ctx, `SELECT to_regclass('public.account_tokens') IS NOT NULL`).Scan(&migrated); err != nil || !migrated {
+		t.Skip("public.account_tokens missing: run migrations first")
+	}
+	const (
+		typed    = "Acct-E2E-Mixed@Example.test"
+		password = "Huellas-Felices-2026"
+	)
+	cleanup := func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM public.users WHERE lower(email) = lower($1)`, typed)
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+	db := database.NewPostgresPgxForTest(pool)
+	app := compose(t, testLogger(nil), func(o *bootstrap.Options) {
+		o.DB = db
+		o.Config.Signup.Enabled = true
+	})
+	post := func(path, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		app.Engine.ServeHTTP(w, req)
+		return w
+	}
+	if w := post("/v1/auth/signup", `{"name":"Ana","email":"`+typed+`","password":"`+password+`","accountType":"owner"}`); w.Code != http.StatusAccepted {
+		t.Fatalf("signup code=%d body=%s", w.Code, w.Body.String())
+	}
+	// The emailed link is not readable here (log mailer): issue a known one.
+	store := accounttokenstore.New(db, refreshstore.New(db))
+	state, err := store.StateOf(ctx, typed)
+	if err != nil || !state.PendingEmail {
+		t.Fatalf("state=%+v err=%v", state, err)
+	}
+	token, _ := domain.NewAccountToken(rand.Reader)
+	now := time.Now()
+	if err := store.IssueToken(ctx, state.UserID, domain.TokenVerifyEmail, domain.AccountTokenHash(token), now.Add(time.Hour), now); err != nil {
+		t.Fatal(err)
+	}
+	if w := post("/v1/auth/verify-email", `{"token":"`+token+`"}`); w.Code != http.StatusNoContent {
+		t.Fatalf("verify code=%d body=%s", w.Code, w.Body.String())
+	}
+	for _, email := range []string{typed, strings.ToLower(typed)} {
+		if w := post("/v1/auth/login", `{"email":"`+email+`","password":"`+password+`"}`); w.Code != http.StatusOK {
+			t.Fatalf("login as %q code=%d body=%s", email, w.Code, w.Body.String())
+		}
+	}
+}

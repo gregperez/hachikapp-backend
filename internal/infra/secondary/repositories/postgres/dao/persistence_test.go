@@ -254,3 +254,37 @@ func TestFindByEmailFoldIgnoresCase(t *testing.T) {
 		t.Fatalf("exact=%+v err=%v", exact, err)
 	}
 }
+
+// Login finds an account whatever the letter case typed: self-registered
+// accounts are stored lower-cased while people type their address as they
+// like. Legacy rows that differ only in case keep the exact match.
+func TestFindCredentialsByEmailIgnoresCasePreferringTheExactMatch(t *testing.T) {
+	db, ctx := openTestDB(t)
+	ud := dao.NewUserDaoForTest(db)
+
+	local := "persist-cred-" + time.Now().Format("150405.000")
+	lower := &dto.UserDTO{Name: "T", Email: local + "@example.com", Password: "hash-lower"}
+	if err := ud.Save(ctx, lower); err != nil {
+		t.Fatal(err)
+	}
+	for _, typed := range []string{local + "@example.com", strings.ToUpper(local) + "@Example.COM"} {
+		got, err := ud.FindCredentialsByEmail(ctx, typed)
+		if err != nil || got.Id != lower.Id || got.Password != "hash-lower" {
+			t.Fatalf("typed %q: got=%+v err=%v", typed, got, err)
+		}
+	}
+	mixed := &dto.UserDTO{Name: "T", Email: strings.ToUpper(local) + "@example.com", Password: "hash-mixed"}
+	if err := ud.Save(ctx, mixed); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ud.FindCredentialsByEmail(ctx, strings.ToUpper(local)+"@example.com")
+	if err != nil || got.Id != mixed.Id {
+		t.Fatalf("exact legacy row: got=%+v err=%v, want %s", got, err, mixed.Id)
+	}
+	if got, err := ud.FindCredentialsByEmail(ctx, local+"@example.com"); err != nil || got.Id != lower.Id {
+		t.Fatalf("exact lower row: got=%+v err=%v", got, err)
+	}
+	if _, err := ud.FindCredentialsByEmail(ctx, "nobody-"+local+"@example.com"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("missing err=%v", err)
+	}
+}
